@@ -64,6 +64,7 @@ const en = {
   // ---- start lights
   'rc.lights.wait': 'Wait for green',
   'rc.lights.armed': 'Get ready',
+  'rc.lights.press_start': 'Press START on the Control Unit',
   'rc.lights.jumped': '{name} jumped the start',
   'rc.lights.jumped_unknown': 'Somebody jumped the start',
   'rc.lights.jumped_hint': 'Put the cars back on the line and start again.',
@@ -186,6 +187,7 @@ const it: Texts = {
 
   'rc.lights.wait': 'Aspetta il verde',
   'rc.lights.armed': 'Preparatevi',
+  'rc.lights.press_start': 'Premi START sulla Control Unit',
   'rc.lights.jumped': '{name} è partito in anticipo',
   'rc.lights.jumped_unknown': 'Qualcuno è partito in anticipo',
   'rc.lights.jumped_hint': 'Rimettete le auto sulla linea e ripartite.',
@@ -302,6 +304,7 @@ const de: Texts = {
 
   'rc.lights.wait': 'Warte auf Grün',
   'rc.lights.armed': 'Macht euch bereit',
+  'rc.lights.press_start': 'Drück START an der Control Unit',
   'rc.lights.jumped': 'Frühstart von {name}',
   'rc.lights.jumped_unknown': 'Da ist jemand zu früh los',
   'rc.lights.jumped_hint': 'Stellt die Autos zurück an die Linie und startet neu.',

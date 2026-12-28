@@ -323,6 +323,47 @@ async def test_manual_assignment_emits_driver_assigned_once_per_change(tmp_path:
     await running(ctl, body)
 
 
+async def test_every_change_of_the_seats_sends_the_full_map(tmp_path: Path) -> None:
+    ctl = make_controller(tmp_path, FakeTrack())
+    anna, ben = seed(ctl, "Anna", "Ben")
+
+    def sent() -> list[dict[int, str]]:
+        return [m["assignments"] for m in hub(ctl).of("assignments_changed")]
+
+    async def body() -> None:
+        await ctl.set_assignments({0: anna.id, 1: ben.id})
+        await ctl.set_assignments({0: anna.id})  # nothing changed
+        await ctl.set_assignments({4: anna.id})
+        await ctl.set_assignments({1: None})
+        ctl.arm(ben.id)
+        await ctl._handle(Timer(2, 1000))
+        ctl.delete_driver(anna.id)
+        assert sent() == [
+            {0: anna.id, 1: ben.id},
+            {1: ben.id, 4: anna.id},
+            {4: anna.id},
+            {4: anna.id, 2: ben.id},
+            {2: ben.id},
+        ]
+        ctl.refresh_after_import(None, {ben.id})
+        assert sent()[-1] == {} and len(sent()) == 6
+
+    await running(ctl, body)
+
+
+def test_assignments_changed_on_the_websocket(make_client) -> None:
+    client = make_client()
+    anna = add_driver(client, "Anna")["id"]
+    with client.websocket_connect("/ws") as ws:
+        assert ws.receive_json()["type"] == "snapshot"
+        client.put("/api/event/assignments", json={"assignments": {"3": anna}})
+        messages = [ws.receive_json()]
+        while messages[-1]["type"] != "event":  # driver_assigned comes last
+            messages.append(ws.receive_json())
+        changed = [m["data"] for m in messages if m["type"] == "assignments_changed"]
+        assert changed == [{"assignments": {"3": anna}}]
+
+
 async def test_assign_next_crossing_assigns_and_disarms(tmp_path: Path) -> None:
     track = FakeTrack()
     ctl = make_controller(tmp_path, track)

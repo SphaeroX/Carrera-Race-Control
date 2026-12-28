@@ -86,7 +86,7 @@ export function RaceControls() {
     body = (
       <>
         <RaceClock race={race} />
-        <div className="flex min-w-0 flex-1 basis-48 flex-col justify-center" role="status">
+        <div className={`flex min-w-0 flex-1 flex-col justify-center ${paused ? 'basis-48' : 'basis-0'}`} role="status">
           {paused && (
             <>
               <span className="text-2xl font-black leading-tight text-amber" data-testid="pause-reason">

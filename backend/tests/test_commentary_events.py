@@ -193,6 +193,11 @@ def test_verbosity_low_drops_low_and_thins_normal():
     assert cands(ev_started(), Verbosity.LOW)  # HIGH is kept
 
 
+@pytest.mark.parametrize(("lang", "plural"), [("en", "laps"), ("it", "giri"), ("de", "Runden")])
+def test_leader_lap_lines_fit_lap_one(lang, plural):
+    assert not [t for t in LANGUAGES[lang].TEMPLATES["leader_lap"] if f"{{lap}} {plural}" in t]
+
+
 def test_leader_lap_frequency_by_verbosity():
     def count(verbosity):
         return sum(bool(cands(ev_lap(lap=n), verbosity)) for n in range(1, 9))

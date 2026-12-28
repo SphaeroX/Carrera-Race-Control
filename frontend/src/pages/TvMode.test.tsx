@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { CONTROLS_HIDE_MS, TvMode } from './TvMode'
 import { api, ApiError } from '../lib/api'
 import { audioPlayer } from '../lib/audio'
+import { useShortcuts } from '../lib/useShortcuts'
 import { CAPTION_MS } from '../components/tv/TvOverlays'
 import { EXIT_MS } from '../lib/bannerQueue'
 import { GAP_CYCLE_MS } from '../lib/tvTiming'
@@ -206,7 +207,7 @@ describe('TvMode', () => {
     show({ cars: cars.map((c) => ({ ...c, laps: 4 })) })
     expect(screen.getByTestId('tv-lap')).toHaveTextContent('FINAL LAP')
     expect(screen.queryByTestId('tv-card')).toBeNull()
-    show({ cars: cars.map((c, i) => ({ ...c, laps: i ? 4 : 5 })), finishing: true })
+    show({ cars: cars.map((c, i) => ({ ...c, laps: i ? 4 : 5, finished: i === 0 })), finishing: true })
     expect(screen.getByTestId('tv-lap')).toHaveTextContent('FINISH')
     expect(screen.getByTestId('tv-alert')).toHaveTextContent('Fulmine HAS FINISHEDFinish your lap!')
   })
@@ -382,5 +383,89 @@ describe('TvMode', () => {
     suspended.mockReturnValue(false)
     act(() => void fireEvent.keyDown(window, { key: 'Enter' }))
     expect(unlock).toHaveBeenCalled()
+  })
+
+  it('names the car that took the flag, not the leader after penalties', () => {
+    render(<TvMode />)
+    show({
+      finishing: true,
+      cars: [
+        { ...cars[0], laps: 4, total_time_ms: 30_000 },
+        { ...cars[1], laps: 5, finished: true, total_time_ms: 33_000, penalty_ms: 5000 },
+        { ...cars[2], laps: 5, finished: true, total_time_ms: 34_000 },
+      ],
+    })
+    expect(screen.getByTestId('tv-alert')).toHaveTextContent('Verde HAS FINISHED')
+    show({ finishing: true })
+    expect(screen.getByTestId('tv-alert')).toHaveTextContent('CHEQUERED FLAGFinish your lap!')
+  })
+
+  it('writes the results card in the language and with the photos that load after it', () => {
+    const driven = cars.map((c, i) => (i === 0 ? { ...c, driver_id: 'd1', driver_name: 'Jonas' } : c))
+    act(() => useStore.setState({ race: { ...running(), phase: 'finished', cars: driven }, drivers: [] }))
+    render(<TvMode />)
+    const card = screen.getByTestId('tv-card')
+    expect(card).toHaveTextContent('CHEQUERED FLAG')
+    expect(card.querySelector('img')).toBeNull()
+    act(() =>
+      useStore.setState({
+        language: 'de',
+        drivers: [{ id: 'd1', name: 'Jonas', has_photo: true }] as never,
+      }),
+    )
+    expect(card).toHaveTextContent('ZIELFLAGGE')
+    expect(card).toHaveTextContent('Jonas gewinnt!')
+    expect(card).toHaveTextContent('6,900')
+    expect(card.querySelector('img')).toHaveAttribute('src', expect.stringContaining('d1'))
+    act(() => useStore.setState({ drivers: [] }))
+  })
+
+  it('replaces the results card when the next race ran while the socket was down', () => {
+    show({ phase: 'finished', race_id: 1 })
+    render(<TvMode />)
+    expect(screen.getByTestId('tv-card')).toHaveTextContent('Fulmine wins!')
+    const swapped = [{ ...cars[0], position: 2 }, { ...cars[1], position: 1 }, cars[2]]
+    show({ phase: 'finished', race_id: 2, cars: swapped })
+    tick(EXIT_MS + 50)
+    expect(screen.getAllByTestId('tv-card')).toHaveLength(1)
+    expect(screen.getByTestId('tv-card')).toHaveTextContent('Verde wins!')
+    // the race of the card was deleted from the history: the card stays
+    show({ phase: 'finished', race_id: null, cars: swapped })
+    tick(EXIT_MS + 50)
+    expect(screen.getByTestId('tv-card')).toHaveTextContent('Verde wins!')
+  })
+
+  it('uses the first key press only for the sound while the browser blocks it', () => {
+    function WithShortcuts() {
+      useShortcuts()
+      return <TvMode />
+    }
+    const start = vi.spyOn(api, 'startRace').mockResolvedValue(raceState())
+    const suspended = vi.spyOn(audioPlayer, 'suspended', 'get').mockReturnValue(true)
+    const unlock = vi.spyOn(audioPlayer, 'unlock').mockResolvedValue()
+    show({ phase: 'idle' })
+    render(<WithShortcuts />)
+    const press = (key: string) => act(() => void fireEvent.keyDown(document.body, { key }))
+    press(' ')
+    expect(unlock).toHaveBeenCalled()
+    expect(start).not.toHaveBeenCalled()
+    // Still no sound (no speakers): the keys must work again.
+    press(' ')
+    expect(start).toHaveBeenCalledTimes(1)
+    suspended.mockReturnValue(false)
+  })
+
+  it('does not take a key press when it did not ask for one', () => {
+    function WithShortcuts() {
+      useShortcuts()
+      return <TvMode />
+    }
+    const pace = vi.spyOn(api, 'paceCar').mockResolvedValue(raceState())
+    vi.spyOn(audioPlayer, 'suspended', 'get').mockReturnValue(true)
+    vi.spyOn(audioPlayer, 'unlock').mockResolvedValue()
+    act(() => useStore.setState({ muted: true }))
+    render(<WithShortcuts />)
+    act(() => void fireEvent.keyDown(document.body, { key: 'p' }))
+    expect(pace).toHaveBeenCalledTimes(1)
   })
 })

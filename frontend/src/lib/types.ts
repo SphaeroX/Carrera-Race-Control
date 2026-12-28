@@ -450,6 +450,7 @@ export type WsMessage =
   | { type: 'commentary'; data: CommentaryLine }
   | { type: 'commentary_stop'; data: { id: string } }
   | { type: 'muted'; data: { muted: boolean } }
+  | { type: 'assignments_changed'; data: { assignments: Record<string, string> } } // the full map
 
 
 // ------------------------------------------------------------------ event mode

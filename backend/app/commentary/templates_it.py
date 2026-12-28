@@ -22,7 +22,7 @@ TEMPLATES: dict[str, list[str]] = {
     "leader_lap": [
         "{name} comanda la corsa, giro {lap} in {lap_time}.",
         "In testa c'è {name}, ha appena fatto {lap_time}.",
-        "{name} guida il gruppo, {lap} giri completati.",
+        "{name} guida il gruppo, giro {lap} completato.",
         "{name} non molla il comando, {lap_time} nell'ultimo giro.",
     ],
     "final_lap": [

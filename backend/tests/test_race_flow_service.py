@@ -111,6 +111,24 @@ async def test_stop_before_the_cu_shows_our_press(tmp_path: Path) -> None:
     await running(ctl, body)
 
 
+async def test_stop_before_the_cu_shows_our_second_press(tmp_path: Path) -> None:
+    track = quiet_track()
+    ctl = make_controller(tmp_path, track, second_press_s=0.02)
+
+    async def body() -> None:
+        await ctl.connect("simulator", None, persist=False)
+        await lights(ctl, 0)
+        await ctl.start_race(LAPS)
+        await lights(ctl, 1)
+        await wait_for(lambda: track.starts == 2)
+        await lights(ctl, 1)  # polled before the CU reacted
+        await ctl.stop_race()
+        await lights(ctl, 2, 3, 4, 5, 6, 7, 0)
+        assert ctl.engine.phase is RacePhase.IDLE and rows(ctl) == []
+
+    await running(ctl, body)
+
+
 async def test_stop_while_the_start_command_is_on_its_way(tmp_path: Path) -> None:
     gate = asyncio.Event()
 
@@ -242,6 +260,36 @@ async def test_a_start_is_given_up_when_the_link_stays_down(
 # --------------------------------------------------------------------------- history
 
 
+@pytest.mark.parametrize("pressed_on", ["app", "cu", "app after a false start"])
+async def test_a_countdown_is_given_up_when_the_link_stays_down(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pressed_on: str
+) -> None:
+    monkeypatch.setattr(service, "START_LINK_LIMIT_S", 0.1)
+    track = quiet_track()
+    ctl = make_controller(tmp_path, track, start_fallback_s=0.05, backoff=(0.01,))
+
+    async def body() -> None:
+        await ctl.connect("simulator", None, persist=False)
+        await lights(ctl, 0)
+        if pressed_on != "cu":
+            await ctl.start_race(LAPS)
+        await lights(ctl, 1, 2, 3)
+        if pressed_on == "app after a false start":
+            await lights(ctl, 8)
+            await ctl.start_race()
+        assert ctl.engine.phase is RacePhase.STARTING
+        track.connect_errors = 10**6
+        track.items.put_nowait(TrackDisconnected("gone"))
+        await wait_for(lambda: ctl.engine.phase is RacePhase.IDLE)
+        track.connect_errors = 0
+        await wait_for(lambda: ctl.connection.status == "connected")
+        await lights(ctl, 0, 0)
+        assert ctl.engine.phase is RacePhase.IDLE
+        assert rows(ctl) == [] and "race_started" not in event_types(ctl)
+
+    await running(ctl, body)
+
+
 async def test_reset_keeps_a_race_with_laps_as_stopped(tmp_path: Path) -> None:
     ctl = make_controller(tmp_path, quiet_track())
     anna = ctl.create_driver("Anna", None, "")
@@ -333,6 +381,21 @@ def test_deleting_a_race_corrects_record_and_session_results(tmp_path: Path) -> 
     assert store.load_event_state().results[0].race_id is None
     ctl.delete_race(old)
     assert ctl.race_state().track_record is None and store.list_records() == []
+
+
+@pytest.mark.parametrize("raced_on", ["default", None])
+def test_a_record_on_another_layout_goes_with_its_race(raced_on: str | None) -> None:
+    store = RaceStore(":memory:")
+    left = store.create_race(LAPS, default_cars(), "B", "ble")
+    store.add_lap(left, _lap(1, 1, 7000, 7000))
+    race = store.create_race(LAPS, default_cars(), raced_on, "ble")  # B was picked during it
+    store.add_lap(race, _lap(0, 1, 6000, 6000))
+    for layout in ("B", "C"):
+        store.set_record(
+            TrackRecordInfo(layout=layout, lap_ms=6000, address=0, holder_name="x", race_id=race)
+        )
+    store.delete_race(race)
+    assert [(r.layout, r.lap_ms, r.race_id) for r in store.list_records()] == [("B", 7000, left)]
 
 
 def test_an_imported_record_survives_deleting_a_race_with_the_same_id(tmp_path: Path) -> None:
@@ -634,6 +697,25 @@ async def test_the_user_ends_the_auto_connect(tmp_path: Path, command: str) -> N
         assert ctl.connection.status == "disconnected" and len(tracks) == 1
     await ctl.shutdown()
     assert first.closed.is_set()
+
+
+async def test_a_rejected_connect_keeps_the_auto_connect(tmp_path: Path) -> None:
+    track = FakeTrack(connect_errors=1)
+    ctl = make_controller(tmp_path, track, store=_auto_store())
+    gate = asyncio.Event()
+
+    async def wait_for_gate(delay: float) -> None:
+        await gate.wait()
+
+    ctl._sleep = wait_for_gate
+    await ctl.start()
+    await wait_for(lambda: track.connect_calls == 1)
+    with pytest.raises(ControllerError) as err:
+        await ctl.connect("ble", " ")
+    assert err.value.code == "address_required"
+    gate.set()
+    await wait_for(lambda: ctl.connection.status == "connected")
+    await ctl.shutdown()
 
 
 async def test_auto_connect_is_skipped_for_an_explicit_simulator(tmp_path: Path) -> None:

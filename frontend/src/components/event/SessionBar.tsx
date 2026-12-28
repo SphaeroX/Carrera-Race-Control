@@ -64,7 +64,7 @@ export function SessionBar() {
             data-testid="next-session"
             className={`${btn} bg-amber text-black`}
             disabled={busy || live || index + 1 >= total}
-            onClick={() => void run(() => api.nextSession())}
+            onClick={() => void run(() => api.nextSession(spec.id))}
           >
             {t('ev.next_session')}
           </button>

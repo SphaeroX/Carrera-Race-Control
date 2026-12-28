@@ -86,6 +86,13 @@ export function clockTone(race: RaceState): ClockTone {
   return race.remaining_ms <= CLOCK_WARN_MS ? 'warn' : 'normal'
 }
 
+/** The car that ended a laps race: the first over the full distance, wherever penalties put it since. */
+export function flagTaker(race: RaceState): CarState | undefined {
+  return race.cars
+    .filter((c) => c.finished && c.laps >= race.config.target_laps)
+    .sort((a, b) => (a.total_time_ms ?? 0) - (b.total_time_ms ?? 0))[0]
+}
+
 /** Practice and qualifying end with a list of best laps, not with somebody winning on the track. */
 export function hasWinner(race: RaceState): boolean {
   return race.config.mode !== 'practice' && (race.session?.kind ?? 'race') === 'race'

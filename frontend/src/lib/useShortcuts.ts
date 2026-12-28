@@ -18,21 +18,27 @@ function isTyping(el: Element | null): boolean {
 }
 
 /**
- * The one global key handler. Returns true when the key was handled (and `preventDefault` was
- * called). Ignored: events another handler already consumed, typing in fields, open modals,
- * recording a new combo, and Space / Enter on a focused button or link.
+ * The action a key press runs, or null. Ignored: events another handler already consumed, typing
+ * in fields, open modals, recording a new combo, and Space / Enter on a focused button or link.
  */
-export function handleShortcutKey(e: KeyboardEvent): boolean {
-  if (e.defaultPrevented || e.isComposing) return false
+export function shortcutFor(e: KeyboardEvent): string | null {
+  if (e.defaultPrevented || e.isComposing) return null
   const target = e.target instanceof Element ? e.target : null
-  if (isTyping(target) || isTyping(document.activeElement)) return false
-  if (document.querySelector(MODAL) || document.querySelector('[data-shortcut-recording]')) return false
+  if (isTyping(target) || isTyping(document.activeElement)) return null
+  if (document.querySelector(MODAL) || document.querySelector('[data-shortcut-recording]')) return null
 
   const combo = comboFromEvent(e)
-  if (!combo) return false
+  if (!combo) return null
   const id = comboMap(effectiveBindings(useStore.getState().settings?.shortcuts)).get(combo)
+  if (!id) return null
+  if ((combo.endsWith('Space') || combo.endsWith('Enter')) && target?.closest(ACTIVATES)) return null
+  return id
+}
+
+/** The one global key handler. Returns true when the key was handled (and `preventDefault` was called). */
+export function handleShortcutKey(e: KeyboardEvent): boolean {
+  const id = shortcutFor(e)
   if (!id) return false
-  if ((combo.endsWith('Space') || combo.endsWith('Enter')) && target?.closest(ACTIVATES)) return false
 
   e.preventDefault()
   if (e.repeat && !actionById(id)?.repeatable) return true

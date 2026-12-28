@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import random
+
 import pytest
 
 from app.race.models import (
@@ -11,6 +13,7 @@ from app.race.models import (
     FinishingStarted,
     Idle,
     LapCompleted,
+    PitRules,
     PositionChange,
     RaceConfig,
     RaceFinished,
@@ -611,3 +614,125 @@ def test_final_order_uses_the_field_average_for_a_car_without_a_valid_lap():
     [finished] = of_type(events, RaceFinished)
     # 13 s are 2 laps + 1 s of car 0: one lap each, 18 + 1 s against 19 s, lower address first
     assert finished.order == [0, 1]
+
+
+def test_equal_penalties_keep_the_order_on_the_road():
+    config = RaceConfig(
+        mode=RaceMode.LAPS, target_laps=2, pits=PitRules(min_stops=2, missed_penalty_s=30)
+    )
+    race = Race(config)
+    totals = [12_164, 18_965, 14_742, 13_791, 16_644, 14_238]
+    for address in range(6):
+        race.cross(address, 0)
+    crossings = [(t // 2, a) for a, t in enumerate(totals)] + [(t, a) for a, t in enumerate(totals)]
+    for ms, address in sorted(crossings):
+        race.cross(address, ms)
+    assert race.engine.phase is RacePhase.FINISHED
+    assert race.order() == [0, 3, 5, 2, 4, 1]
+    assert all(race.car(a).penalty_ms == 60_000 for a in range(6))
+    assert [race.car(a).gap_to_leader_ms for a in (3, 1)] == [1627, 6801]
+
+
+def finish(cars: list[tuple[int, int, int]], lap_ms: int = 10_000) -> Race:
+    """A stopped race with (laps, time of the last crossing, penalty) per car."""
+    race = Race(laps(999))
+    race.at(1)
+    engine = race.engine
+    for address, (count, total, penalty) in enumerate(cars):
+        car = engine._cars[address]
+        car.laps, car.last_ts, car.total_time_ms, car.penalty_ms = count, 1, total, penalty
+        car.line_ms = [total - (count - n) * lap_ms for n in range(count + 1)]
+        car.valid_count, car.valid_sum = 1, lap_ms
+        engine._ranking.append(address)
+    engine.stop()
+    return race
+
+
+def test_penalty_of_a_whole_lap_does_not_lose_to_a_slower_car_with_the_same_laps():
+    race = finish([(10, 100_000, 10_000), (10, 114_000, 0)])
+    assert race.order() == [0, 1]
+    assert race.car(1).gap_to_leader_ms == 4000
+
+
+def test_penalty_costs_places_to_lapped_cars_only_when_it_is_worth_the_laps():
+    race = finish([(10, 100_000, 12_000), (9, 101_000, 0), (7, 103_000, 0)])
+    assert race.order() == [1, 0, 2]
+    # 9 laps in 101 s would be 10 laps in 111 s
+    assert (race.car(0).gap_to_leader_ms, race.car(0).gap_to_leader_laps) == (1000, 0)
+    assert (race.car(2).gap_to_leader_ms, race.car(2).gap_to_leader_laps) == (None, 2)
+    assert finish([(10, 100_000, 9000), (9, 101_000, 0)]).order() == [0, 1]
+    # A car in between without a penalty protects the place.
+    assert finish([(10, 100_000, 12_000), (9, 101_000, 0), (10, 114_000, 0)]).order() == [0, 2, 1]
+
+
+def test_final_gap_in_laps_is_the_difference_of_the_completed_laps():
+    race = finish([(10, 100_000, 0), (7, 95_000, 0)])
+    assert race.car(1).gap_to_leader_laps == 3 and race.car(1).gap_to_leader_ms is None
+
+
+def test_final_order_is_consistent_for_any_field():
+    rng = random.Random(7)
+    for _ in range(3000):
+        lap_ms = rng.randint(4000, 12_000)
+        cars = [
+            (
+                rng.randint(1, 5),
+                100_000 + rng.randint(0, 15_000),
+                rng.choice([0, 0, 5000, 10_000, 30_000, 60_000]),
+            )
+            for _ in range(6)
+        ]
+        race = finish(cars, lap_ms)
+        order = race.order()
+        assert sorted(order) == list(range(6))
+        for i, ahead in enumerate(order):
+            for behind in order[i + 1 :]:  # every pair, not only neighbours: transitive
+                (la, ta, pa), (lb, tb, pb) = cars[ahead], cars[behind]
+                if la == lb:
+                    assert ta + pa <= tb + pb
+                if pa == pb:
+                    assert (-la, ta) <= (-lb, tb)
+                if la < lb:  # only a bigger penalty worth the laps loses to a car with fewer
+                    assert (pb - pa) // lap_ms >= lb - la
+        leader = race.car(order[0])
+        for address in order[1:]:
+            car = race.car(address)
+            assert car.gap_to_leader_laps == max(0, leader.laps - car.laps)
+            assert car.gap_to_leader_ms is None or car.gap_to_leader_ms >= 0
+        # The numbers of the cars do not matter (no ties here, or only between equal cars).
+        turned = finish(cars[::-1], lap_ms)
+        assert [cars[::-1][a] for a in turned.order()] == [cars[a] for a in order]
+
+
+def test_gap_is_unknown_while_the_overtaken_car_is_still_on_its_lap():
+    race = Race(laps(20))
+    race.cross(0, 0)
+    race.cross(1, 500)
+    race.cross(0, 8000)
+    race.cross(1, 8500)
+    race.cross(1, 15_000)  # car 1 got past; car 0 has not come round yet
+    race.at(15_800)
+    assert race.order() == [1, 0]
+    car = race.car(0)
+    assert (car.gap_to_leader_ms, car.gap_to_leader_laps, car.gap_to_ahead_ms) == (None, 0, None)
+    race.cross(0, 16_200)
+    assert race.car(0).gap_to_leader_ms == race.car(0).gap_to_ahead_ms == 1200
+
+
+@pytest.mark.parametrize("light", [1, 2, 5])
+def test_the_start_press_that_halted_a_race_does_not_replace_its_result(light):
+    race = Race(laps(2))
+    for n in range(2):
+        race.cross(0, n * 8000)
+        race.cross(1, n * 8000 + 500)
+    race.cross(0, 16_000)
+    race.engine.handle(status(light))
+    assert race.engine.state.pause_reason == "cu_halt"
+    assert of_type(race.cross(1, 16_500), RaceFinished)
+    for _ in range(3):
+        race.engine.handle(status(light))
+    assert race.engine.phase is RacePhase.FINISHED and race.car(0).laps == 2
+    race.engine.handle(status(0))
+    assert race.engine.phase is RacePhase.FINISHED
+    race.engine.handle(status(1))  # a new press is a new race
+    assert race.engine.phase is RacePhase.STARTING

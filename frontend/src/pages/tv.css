@@ -44,13 +44,16 @@
 /* ------------------------------------------------------------------ top bar */
 .tv-top {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  /* The controls on the right never slide under the clock. */
+  grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr);
   align-items: center;
   gap: 2em;
   padding: 0 1.8em;
   background: linear-gradient(180deg, rgba(0, 0, 0, 0.7), rgba(0, 0, 0, 0));
 }
 .tv-top-left, .tv-top-right { display: flex; align-items: center; gap: 1em; }
+.tv-top-left { flex-wrap: wrap; row-gap: 0.3em; }
+.tv-what { display: flex; align-items: center; gap: 1em; min-width: 0; max-width: 100%; }
 .tv-top-right { justify-content: flex-end; }
 /* Controls fade away while nobody uses the mouse or keyboard; they stay focusable (no display/visibility). */
 .tv-controls { display: flex; align-items: center; gap: 0.5em; opacity: 0; pointer-events: none; transition: opacity 0.3s; }
@@ -124,13 +127,13 @@
 .tv-alert-sub { font-size: 1.8em; font-weight: 700; line-height: 1.1; }
 
 /* ------------------------------------------------------------------ main area */
-/* The bottom 6.6em belong to the caption and the banners, so neither ever covers a car. */
+/* The bottom 7.4em belong to the caption and the banners, so neither ever covers a car. */
 .tv-main {
   grid-row: 3;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 1.6em;
-  padding: 0.6em 1.8em 6.6em;
+  padding: 0.6em 1.8em 7.4em;
   min-height: 0;
 }
 .tv-main[data-map='true'] { grid-template-columns: 50em minmax(0, 1fr); }
@@ -145,7 +148,7 @@
   --cols: 3.6em 0.5em minmax(0, 1fr) 9.4em;
   --stats: 5.2em 7.9em 7.9em;
   --row-h: 6em; /* height and width of a full-size row in its own em */
-  --row-w: 48;
+  --row-w: 50;
 }
 .tv-tower[data-fuel='true'] { --stats: 5.2em 7.9em 7.9em 6em; }
 .tv-tower[data-wide='true'] {
@@ -153,9 +156,9 @@
   --cols: 3.6em 0.5em minmax(0, 1fr) auto 11em;
   --stats: 6.2em 9.4em 9.4em;
   --row-h: 4.6em;
-  --row-w: 68;
+  --row-w: 74;
 }
-.tv-tower[data-wide='true'][data-fuel='true'] { --stats: 6.2em 9.4em 9.4em 6em; --row-w: 78; }
+.tv-tower[data-wide='true'][data-fuel='true'] { --stats: 6.2em 9.4em 9.4em 6em; --row-w: 84; }
 .tv-rows {
   --gap: 0.35em;
   height: 100%; display: flex; flex-direction: column; gap: var(--gap);
@@ -193,12 +196,13 @@
 .tv-bar { grid-row: 1 / -1; grid-column: 2; align-self: stretch; background: var(--car); box-shadow: 0 0 1em var(--car); }
 .tv-who { grid-row: 1; align-self: end; grid-column: 3; display: flex; align-items: center; gap: 0.7em; min-width: 0; padding-left: 0.9em; }
 .tv-name {
-  flex: none; max-width: 7.6em; font-weight: 800; font-size: 2.2em; line-height: 1.15; letter-spacing: 0.02em; font-style: italic;
+  flex: 0 10000 auto; min-width: 0; font-weight: 800; font-size: 2.2em; line-height: 1.15; letter-spacing: 0.02em; font-style: italic;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 0.12em;
 }
+.tv-name[data-long='true'] { font-size: 1.75em; }
 .tv-code { display: none; font-weight: 800; font-size: 2.2em; letter-spacing: 0.06em; font-style: italic; }
-/* Short of room the least important tags (last in the row) are cut before the name. */
-.tv-mid { flex: 0 100 auto; display: flex; align-items: center; gap: 0.4em; min-width: 0; overflow: hidden; }
+/* Short of room the name gives way to what the driver must act on, then the last tags are cut. */
+.tv-mid { flex: 0 1 auto; max-width: 75%; display: flex; align-items: center; gap: 0.4em; min-width: 0; overflow: hidden; }
 /* Laps, last, best and fuel: below the name beside a map, own columns on the full-width board. */
 .tv-stats {
   grid-row: 2; grid-column: 3; align-self: start; display: grid; grid-template-columns: var(--stats); column-gap: 0.7em; align-items: center;
@@ -218,6 +222,11 @@
 .tv-tower[data-wide='true'] .tv-stats { grid-row: 1; grid-column: 4; align-self: center; column-gap: 0.9em; }
 .tv-tower[data-wide='true'] .tv-stats > span:not(.tv-fuel) { font-size: 1.95em; }
 .tv-tower[data-wide='true'] .tv-name { font-size: 2.5em; }
+/* The single line per car is tall enough for a long name in two lines. */
+.tv-tower[data-wide='true'] .tv-name[data-long='true'] {
+  font-size: 1.85em; max-width: 11em; white-space: normal; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+}
 .tv-tower[data-wide='true'] .tv-gap { font-size: 1.95em; }
 .tv-tower .tv-gap[data-kind='leader'] { color: var(--color-amber); font-family: var(--font-display); letter-spacing: 0.08em; font-size: 1.5em; }
 .tv-gap[data-kind='lapped'], .tv-gap[data-kind='none'] { color: var(--tv-dim); }
@@ -307,7 +316,7 @@
 }
 [data-layout=tablet-portrait] .tv-tower, [data-layout=phone] .tv-tower { min-width: 0; }
 /* Too narrow for names beside the numbers: the short code stands in, */
-[data-layout=tablet-portrait] .tv-name, [data-layout=phone] .tv-name { display: none; }
+[data-layout=tablet-portrait] .tv-name, [data-layout=phone] .tv-name { display: none !important; }
 [data-layout=tablet-portrait] .tv-code, [data-layout=phone] .tv-code { display: inline; }
 [data-layout=tablet-portrait] .tv-alert-title, [data-layout=phone] .tv-alert-title { font-size: 1.6em; }
 [data-layout=tablet-portrait] .tv-lap, [data-layout=phone] .tv-lap,

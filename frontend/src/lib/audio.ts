@@ -3,6 +3,9 @@ import type { CommentaryLine } from './types'
 const RESUME_WAIT_MS = 1000
 const VOLUME_KEY = 'carrera.volume'
 
+/** Fired on `window` after a stored sound setting changed outside its slider (shortcut, other window). */
+export const PREFS_EVENT = 'carrera:prefs'
+
 export function loadVolume(): number {
   try {
     const raw = localStorage.getItem(VOLUME_KEY)
@@ -151,3 +154,10 @@ export class AudioPlayer {
 }
 
 export const audioPlayer = new AudioPlayer()
+
+// The window that plays may not be the one with the slider: follow what another window stored.
+window.addEventListener('storage', (e) => {
+  if (e.key !== VOLUME_KEY) return
+  audioPlayer.setVolume(loadVolume())
+  window.dispatchEvent(new Event(PREFS_EVENT))
+})

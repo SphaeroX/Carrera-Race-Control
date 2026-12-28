@@ -36,3 +36,8 @@ export function liveCars(race: Pick<RaceState, 'phase' | 'cars' | 'race_time_ms'
   }
   return { shown: raced, absent: cars.filter((c) => !raced.includes(c)) }
 }
+
+/** Practice, free run and qualifying: the fastest lap leads and nobody wins (PROTOCOL "Ranking"). */
+export function ranksByBestLap(race: Pick<RaceState, 'config' | 'session'>): boolean {
+  return race.config.mode === 'practice' || (!!race.session && race.session.kind !== 'race')
+}

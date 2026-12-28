@@ -3,7 +3,7 @@ import { useFormat, useT } from '../i18n/useT'
 import { audioPlayer } from '../lib/audio'
 import { guarded } from '../lib/errors'
 import { useViewport } from '../lib/layout'
-import { sortCars } from '../lib/liveCars'
+import { ranksByBestLap, sortCars } from '../lib/liveCars'
 import { rematch, wasFreeRun } from '../lib/raceActions'
 import { useStore } from '../lib/store'
 import type { CarState } from '../lib/types'
@@ -72,7 +72,7 @@ export function RaceResult({ className = '' }: { className?: string }) {
   }, [])
 
   const cars = sortCars(race.cars).filter((c) => c.position !== null)
-  const practice = race.session ? race.session.kind !== 'race' : race.config.mode === 'practice'
+  const practice = ranksByBestLap(race)
   const podium = !practice && !race.aborted
   const fastest = race.best_lap && cars.find((c) => c.address === race.best_lap?.address)
   const winner = podium ? cars[0] : undefined

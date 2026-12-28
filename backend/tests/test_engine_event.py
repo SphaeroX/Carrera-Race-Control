@@ -154,7 +154,7 @@ def test_penalty_cleared_by_a_new_race():
 
 def test_qualifying_order_by_best_lap_and_no_lap_cars_last():
     engine, clock = make()
-    engine.set_session_rules(qualifying=True)
+    engine.set_session_rules(by_best_lap=True)
     engine.prepare(RaceConfig(mode=RaceMode.TIMED, duration_s=60))
     for value in (1, 2, 7):
         engine.handle(status(value))
@@ -179,7 +179,7 @@ def test_qualifying_order_by_best_lap_and_no_lap_cars_last():
 
 def test_rules_change_waits_for_the_next_race():
     engine, clock = make()
-    engine.set_session_rules(qualifying=True)
+    engine.set_session_rules(by_best_lap=True)
     engine.prepare(RaceConfig(mode=RaceMode.TIMED, duration_s=60))
     for value in (1, 2, 7):
         engine.handle(status(value))
@@ -192,12 +192,12 @@ def test_rules_change_waits_for_the_next_race():
     cross(engine, 1, 8100)
     engine.stop()
     engine.set_session_rules()  # next session is a race: the finished order stays
-    assert engine.qualifying is True
+    assert engine.by_best_lap is True
     assert [c.address for c in engine.state.cars if c.position][:2] == [1, 0]
     engine.prepare(RaceConfig())
-    assert engine.qualifying is False
-    engine.set_session_rules(qualifying=True)
+    assert engine.by_best_lap is False
+    engine.set_session_rules(by_best_lap=True)
     engine.reset()  # IDLE: applied right away
-    assert engine.qualifying is True
+    assert engine.by_best_lap is True
     engine.set_session_rules()
-    assert engine.qualifying is False
+    assert engine.by_best_lap is False

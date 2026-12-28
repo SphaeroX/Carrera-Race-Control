@@ -1,8 +1,8 @@
 import { create } from 'zustand'
 import { detectLanguage, translate, type Params, type TKey } from '../i18n'
 import type { CameraPosition } from './camera/position'
+import { ranksByBestLap } from './liveCars'
 import type {
-  CarState,
   CommentaryLine,
   ConnectionInfo,
   Driver,
@@ -80,7 +80,7 @@ export interface LiveState {
   events: RaceEvent[]
   muted: boolean
   stoppedLineId: string | null
-  // Event mode: controller address (as string) -> driver id, kept in sync by `driver_assigned`.
+  // Event mode: controller address (as string) -> driver id, kept in sync by `assignments_changed`.
   assignments: Record<string, string>
   armedDriverId: string | null
   armedUntil: string | null
@@ -127,7 +127,9 @@ export interface AppState extends LiveState {
  * Stamp the event with who drove each car at that moment, so the log keeps naming the
  * driver who did it even after the assignments change.
  */
-function withDrivers(e: RaceEvent, cars: CarState[]): RaceEvent {
+function withDrivers(e: RaceEvent, race: RaceState): RaceEvent {
+  const { cars } = race
+  if (e.type === 'race_finished' && ranksByBestLap(race)) e = { ...e, winner: null } // practice has no winner
   const drivers: Record<number, string> = {}
   for (const c of cars) if (c.driver_name) drivers[c.address] = c.driver_name
   // A new assignment takes effect with this very event.
@@ -150,12 +152,12 @@ export function reduceMessage(s: LiveState, m: WsMessage): Partial<LiveState> {
     case 'connection':
       return { connection: m.data }
     case 'event': {
-      const events = [...s.events, withDrivers(m.data, s.race.cars)].slice(-MAX_EVENTS)
+      const events = [...s.events, withDrivers(m.data, s.race)].slice(-MAX_EVENTS)
       if (m.data.type !== 'driver_assigned') return { events }
       const e = m.data
       return {
         events,
-        assignments: assignDriver(s.assignments, e.address, e.driver_id, e.method === 'crossing'),
+        assignments: assignDriver(s.assignments, e.address, e.driver_id),
         armedDriverId: e.method === 'crossing' ? null : s.armedDriverId,
         armedUntil: e.method === 'crossing' ? null : s.armedUntil,
         lastAssignment: {
@@ -174,20 +176,35 @@ export function reduceMessage(s: LiveState, m: WsMessage): Partial<LiveState> {
       return { stoppedLineId: m.data.id }
     case 'muted':
       return { muted: m.data.muted }
+    case 'assignments_changed':
+      return { assignments: m.data.assignments }
   }
 }
 
-/** Assign a driver to an address; a crossing moves the driver, so drop it from other cars. */
+/** Assign a driver to an address; a driver sits in one car only, so drop them from the others. */
 function assignDriver(
   current: Record<string, string>,
   address: number,
   driverId: string,
-  moves: boolean,
 ): Record<string, string> {
   const next: Record<string, string> = {}
-  for (const [k, v] of Object.entries(current)) if (!(moves && v === driverId)) next[k] = v
+  for (const [k, v] of Object.entries(current)) if (v !== driverId) next[k] = v
   next[String(address)] = driverId
   return next
+}
+
+/**
+ * The race settings another device changed: while idle, the broadcast config is the saved one.
+ * Only a new one counts, so an old message never undoes a save this device just made. A race, a
+ * free run and an event session have a config of their own.
+ */
+function adoptRaceSettings(s: AppState, m: WsMessage): Partial<AppState> {
+  if (m.type !== 'state' || !s.settings) return {}
+  const saved = (r: RaceState) => r.phase === 'idle' && !r.free_run && !r.session
+  const { config } = m.data
+  const same = (c: RaceConfig) => JSON.stringify(c) === JSON.stringify(config)
+  if (!saved(m.data) || (saved(s.race) && same(s.race.config)) || same(s.settings.race)) return {}
+  return { settings: { ...s.settings, race: config } }
 }
 
 let toastSeq = 0
@@ -220,7 +237,7 @@ export const useStore = create<AppState>((set, get) => ({
   setResultOpen: (resultOpen) => set({ resultOpen }),
   setHelpOpen: (helpOpen) => set({ helpOpen }),
   setWs: (ws) => set({ ws }),
-  applyMessage: (m) => set((s) => reduceMessage(s, m)),
+  applyMessage: (m) => set((s) => ({ ...reduceMessage(s, m), ...adoptRaceSettings(s, m) })),
   setSettings: (settings) => set({ settings, language: settings.ui_language }),
   setMuted: (muted) => set({ muted }),
   setConnection: (connection) => set({ connection }),

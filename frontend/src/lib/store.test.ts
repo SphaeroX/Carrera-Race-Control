@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { dispatchMessage } from './ws'
 import { emptyConnection, emptyRace, reduceMessage, useStore, type LiveState } from './store'
-import { car, raceState } from '../test/fixtures'
+import { car, raceState, settingsResponse } from '../test/fixtures'
 import { describeEvent } from '../components/EventLog'
 import { translate } from '../i18n'
 import type { CommentaryLine, SettingsResponse } from './types'
@@ -30,6 +30,29 @@ const base = (): LiveState => ({
 })
 
 describe('reduceMessage', () => {
+  it('moves a driver between cars on a manual assignment too', () => {
+    const out = reduceMessage({ ...base(), assignments: { '0': 'anna', '1': 'luca' } }, {
+      type: 'event',
+      data: { type: 'driver_assigned', at: 't', race_time_ms: 0, address: 4, driver_id: 'anna', driver_name: 'Anna', method: 'manual' },
+    })
+    expect(out.assignments).toEqual({ '1': 'luca', '4': 'anna' })
+  })
+
+  it('replaces the seats with the map of assignments_changed', () => {
+    const s = { ...base(), assignments: { '0': 'anna', '1': 'luca' } }
+    expect(reduceMessage(s, { type: 'assignments_changed', data: { assignments: { '1': 'luca' } } }).assignments).toEqual({ '1': 'luca' })
+  })
+
+  it('names no winner when the best lap decides', () => {
+    const end = { type: 'event' as const, data: { type: 'race_finished' as const, at: 't', race_time_ms: 0, winner: 2, order: [2] } }
+    const config = { ...emptyRace.config, mode: 'timed' as const }
+    const t = (k: Parameters<typeof translate>[1], p?: Parameters<typeof translate>[2]) => translate('en', k, p)
+    const text = (race: LiveState['race']) =>
+      describeEvent(reduceMessage({ ...base(), race }, end).events![0], [car({ address: 2, name: 'Car 3' })], t, String)
+    expect(text(raceState({ config }))).toBe('Race finished. Winner: Car 3')
+    expect(text(raceState({ config, session: { kind: 'practice' } as never }))).toBe('Race finished')
+  })
+
   it('moves a driver between cars on a crossing assignment', () => {
     const s = { ...base(), assignments: { '0': 'anna', '1': 'luca' } }
     const out = reduceMessage(s, {
@@ -143,6 +166,24 @@ describe('store via dispatchMessage', () => {
   it('updates the store from a commentary message', () => {
     dispatchMessage({ type: 'commentary', data: line('z') })
     expect(useStore.getState().commentary.map((l) => l.id)).toEqual(['z'])
+  })
+
+  it('takes over the race another device chose, but never undoes a save of its own', () => {
+    const cfg = (laps: number) => ({ ...emptyRace.config, mode: 'laps' as const, target_laps: laps })
+    const state = (laps: number, over = {}) => dispatchMessage({ type: 'state', data: raceState({ config: cfg(laps), ...over }) })
+    const saved = () => useStore.getState().settings?.race.target_laps
+    useStore.setState({ settings: { ...settingsResponse(), race: cfg(10) }, race: raceState({ config: cfg(10) }) })
+    state(20)
+    expect(saved()).toBe(20)
+    useStore.getState().setSettings({ ...settingsResponse(), race: cfg(30) }) // saved here, not broadcast yet
+    state(20)
+    expect(saved()).toBe(30)
+    state(7, { phase: 'finished' }) // a race, a session and a free run have their own config
+    state(8, { session: { kind: 'race' } as never })
+    state(9, { free_run: true, phase: 'running' })
+    expect(saved()).toBe(30)
+    state(12)
+    expect(saved()).toBe(12)
   })
 
   it('setSettings switches the UI language', () => {

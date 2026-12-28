@@ -77,13 +77,35 @@ async def test_start_without_body_uses_the_spec_and_qualifying_is_timed(tmp_path
         start(ctl, program(quali, race(target_laps=7)))
         state = await ctl.start_race()
         assert state.config.mode is RaceMode.TIMED and state.config.duration_s == 90
-        assert ctl.engine.qualifying is True
+        assert ctl.engine.by_best_lap is True
         await ctl.stop_race()
         ctl.next_session()
         state = await ctl.start_race()
         assert state.config.mode is RaceMode.LAPS and state.config.target_laps == 7
-        assert ctl.engine.qualifying is False
+        assert ctl.engine.by_best_lap is False
         assert state.session is not None and state.session.session_id == "race"
+
+    await running(ctl, body)
+
+
+async def test_training_session_is_ranked_by_best_lap(tmp_path: Path) -> None:
+    ctl = make_controller(tmp_path, FakeTrack(), start_fallback_s=10)
+
+    async def body() -> None:
+        await ctl.connect("simulator", None, persist=False)
+        training = SessionSpec(
+            id="p", kind=SessionKind.PRACTICE, mode=RaceMode.TIMED, duration_s=300
+        )
+        start(ctl, program(training, race()))
+        state = await ctl.start_race()
+        assert state.config.mode is RaceMode.TIMED
+        ctl.engine.start_now()
+        # Car 0 drives more laps, car 1 the fastest one.
+        for ts, address in ((0, 0), (0, 1), (8000, 0), (13_000, 1), (16_000, 0), (19_000, 1)):
+            ctl.engine.handle(Timer(address, 1000 + ts, 1))
+        ctl.engine.handle(Timer(0, 25_000, 1))
+        placed = [c.address for c in ctl.engine.state.cars if c.position is not None]
+        assert placed == [1, 0]
 
     await running(ctl, body)
 
@@ -322,6 +344,64 @@ async def test_rerun_replaces_the_session_result(tmp_path: Path) -> None:
     await running(ctl, body)
     (result,) = ctl.event_state.results
     assert result.classification[0].address == 1
+
+
+async def _drive(ctl: RaceController, *items: Any) -> None:
+    for item in items:
+        await ctl._handle(item)
+
+
+GO = [status(light) for light in (1, 2, 3, 4, 5, 6, 7, 0)]
+
+
+@pytest.mark.parametrize("command", ["stop_race", "reset_race"])
+async def test_a_rerun_without_a_lap_keeps_the_session_result(tmp_path: Path, command: str) -> None:
+    ctl = make_controller(tmp_path, FakeTrack())
+
+    async def body() -> None:
+        quali = SessionSpec(id="q", kind=SessionKind.QUALIFYING, duration_s=90)
+        start(ctl, program(quali, race(grid_from="q")))
+        await _drive(ctl, *GO, Timer(0, 1000), Timer(1, 1100), Timer(0, 7900), Timer(1, 7100))
+        await ctl.stop_race()
+        (before,) = ctl.event_state.results
+        assert [(r.address, r.laps) for r in before.classification] == [(1, 1), (0, 1)]
+        await _drive(ctl, *GO, Timer(0, 50_000))
+        await getattr(ctl, command)()
+        assert ctl.event_state.results == [before]
+        assert event_types(ctl).count("session_finished") == 1
+
+    await running(ctl, body)
+
+
+async def test_the_next_session_is_ready_to_start_after_a_finished_race(tmp_path: Path) -> None:
+    ctl = make_controller(tmp_path, FakeTrack())
+
+    async def body() -> None:
+        await _drive(ctl, *GO, Timer(0, 1000), Timer(0, 7000))
+        await ctl.stop_race()
+        assert ctl.engine.phase is RacePhase.FINISHED
+        quali = SessionSpec(id="q", kind=SessionKind.QUALIFYING, duration_s=90)
+        start(ctl, program(quali, race(target_laps=7), race("last")))
+        state = ctl.race_state()
+        assert state.phase is RacePhase.IDLE and state.race_id is None
+        assert state.config.mode is RaceMode.TIMED and state.config.duration_s == 90
+        assert all(car.laps == 0 for car in state.cars)
+
+        await _drive(ctl, *GO, Timer(0, 20_000), Timer(0, 26_000))
+        await ctl.stop_race()
+        assert ctl.engine.phase is RacePhase.FINISHED
+        assert ctl.next_session("q").current_index == 1
+        state = ctl.race_state()
+        assert state.phase is RacePhase.IDLE and state.config.target_laps == 7
+        assert not ctl.engine.by_best_lap
+        (result,) = ctl.event_state.results  # what the result dialog shows
+        assert result.session_id == "q" and result.race_id is not None
+        assert [r["laps"] for r in ctl.store.list_races()] == [1, 1]
+        await _drive(ctl, *GO)
+        assert ctl.race_state().config.target_laps == 7
+        assert ctl.next_session("q").current_index == 1  # repeated, even while the race is on
+
+    await running(ctl, body)
 
 
 async def test_event_start_clears_results_and_keeps_assignments(tmp_path: Path) -> None:

@@ -13,6 +13,7 @@ import { formatClock } from '../lib/format'
 import { loadEffects, saveEffects, useReducedMotion } from '../lib/motion'
 import { soundWindow } from '../lib/soundWindow'
 import { useStore } from '../lib/store'
+import { shortcutFor } from '../lib/useShortcuts'
 import { clockTone, isFinalLap, useGapMode } from '../lib/tvTiming'
 import type { RaceState } from '../lib/types'
 import './tv.css'
@@ -100,12 +101,23 @@ function useTvSound(): boolean {
     soundWindow.setTv(true)
     audioPlayer.context() // created now, so a blocked state is known before the first sound
     const unlock = () => void audioPlayer.unlock()
+    // The hint asks for any key: that press must not also start a race or leave this page. Only
+    // the first one, or the shortcuts would be dead where the sound stays blocked.
+    let asked = false
+    const key = (e: KeyboardEvent) => {
+      const silent = audioPlayer.suspended && soundWindow.on && !useStore.getState().muted
+      if (silent && !asked && !e.ctrlKey && !e.altKey && !e.metaKey && shortcutFor(e)) {
+        asked = true
+        e.preventDefault() // the shortcuts skip a key that is already used
+      }
+      unlock()
+    }
     window.addEventListener('pointerdown', unlock)
-    window.addEventListener('keydown', unlock)
+    window.addEventListener('keydown', key, true)
     return () => {
       soundWindow.setTv(false)
       window.removeEventListener('pointerdown', unlock)
-      window.removeEventListener('keydown', unlock)
+      window.removeEventListener('keydown', key, true)
     }
   }, [])
   return suspended
@@ -188,17 +200,19 @@ export function TvMode() {
       <header className="tv-top">
         <div className="tv-top-left">
           <span className="tv-live"><i />{t('tv.live')}</span>
-          <span className="tv-mode">{t(race.free_run ? 'phase.free_run' : `mode.${race.config.mode}`)}</span>
-          {race.session && (
-            <span className="tv-session" data-testid="tv-session">
-              {t('ev.tv_session', {
-                name: race.session.name.trim() || t(`ev.kind.${race.session.kind}`),
-                n: race.session.index + 1,
-                total: race.session.total,
-              })}
-            </span>
-          )}
           {silent && !idle && <span className="tv-silent" data-testid="tv-sound-hint">{t('tv.sound.hint')}</span>}
+          <div className="tv-what">
+            <span className="tv-mode">{t(race.free_run ? 'phase.free_run' : `mode.${race.config.mode}`)}</span>
+            {race.session && (
+              <span className="tv-session" data-testid="tv-session">
+                {t('ev.tv_session', {
+                  name: race.session.name.trim() || t(`ev.kind.${race.session.kind}`),
+                  n: race.session.index + 1,
+                  total: race.session.total,
+                })}
+              </span>
+            )}
+          </div>
         </div>
         <TopCentre race={race} />
         <div className="tv-top-right">

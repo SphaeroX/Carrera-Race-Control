@@ -73,16 +73,19 @@ Design notes
   Overall-best flags follow the BestLap rule: ``overall_best`` only when an existing race best
   of that sector is beaten (the very first split of a sector is silent); ``personal_best`` only
   when an existing personal best is beaten without being an overall best.
-* **Ranking.** PRACTICE, free run and qualifying (:meth:`RaceEngine.set_session_rules`): best
+* **Ranking.** PRACTICE, free run and every event session that is not a race (``by_best_lap`` of
+  :meth:`RaceEngine.set_session_rules`): best
   valid lap asc, cars without one after them (by laps / time); gaps are best-lap deltas and no
   ``PositionChange`` is emitted. Races keep a running order: the car that completes a lap (or
   gets a penalty) moves past a neighbour when it is ahead of it. Two cars are compared at the
   last lap both completed (crossing time plus ``penalty_ms``), unless one is a lap down or has
   completed a lap the other can no longer complete earlier. Without penalties this is exactly
   "laps desc, last crossing asc". A gap is a time at that last common lap, or whole laps for a
-  car that is really lapped. ``PositionChange`` is emitted at a lap that changes the order, not
-  for places lost to a penalty. Final order: a penalty is converted into laps at the car's
-  average lap (the rest into time), then laps desc, time asc.
+  car that is really lapped; it is None while unknown (the car ahead got past since that lap).
+  ``PositionChange`` is emitted at a lap that changes the order, not for places lost to a
+  penalty. Final order: cars with the same laps by time plus penalty. A car with fewer laps
+  only gets past one with a bigger penalty, when the difference, converted into laps at the
+  average lap of the whole field, makes up for the laps. Final gaps count completed laps.
 * **False start.** The CU aborts the sequence by itself (``Status.start`` 8/9) and does not say
   which car jumped. A start/finish crossing while STARTING with lights 2..6 marks the first
   such car as the candidate (light 1 = cars being placed, ignored). On the transition into 8/9
@@ -248,7 +251,7 @@ class RaceEngine:
         self._idle_config = self.config  # config of the next race
         self._declared: list[int] = []
         # Session rules (event mode): kept across races until changed by the controller.
-        self._qualifying = False
+        self._by_best_lap = False
         self._false_start_rule: FalseStartRule | None = None
         self._next_rules: tuple[bool, FalseStartRule | None] = (False, None)
         self._reset_runtime()
@@ -340,7 +343,7 @@ class RaceEngine:
                 car.seg_est.pop(seg, None)
 
     def set_session_rules(
-        self, *, qualifying: bool = False, false_start: FalseStartRule | None = None
+        self, *, by_best_lap: bool = False, false_start: FalseStartRule | None = None
     ) -> None:
         """Ranking and false start accounting of the event session (defaults: no event).
 
@@ -348,16 +351,16 @@ class RaceEngine:
         pressed on the CU) or :meth:`reset`, right away while IDLE: a race in progress or a
         finished one keeps the rules it ran with (its final order does not change).
         """
-        self._next_rules = (qualifying, false_start)
+        self._next_rules = (by_best_lap, false_start)
         if self._phase is RacePhase.IDLE:
             self._apply_rules()
 
     def _apply_rules(self) -> None:
-        self._qualifying, self._false_start_rule = self._next_rules
+        self._by_best_lap, self._false_start_rule = self._next_rules
 
     @property
-    def qualifying(self) -> bool:
-        return self._qualifying
+    def by_best_lap(self) -> bool:
+        return self._by_best_lap
 
     @property
     def false_start_rule(self) -> FalseStartRule | None:
@@ -642,7 +645,7 @@ class RaceEngine:
 
     @property
     def _ranks_by_best_lap(self) -> bool:
-        return self._qualifying or self.config.mode is RaceMode.PRACTICE
+        return self._by_best_lap or self.config.mode is RaceMode.PRACTICE
 
     def _standings(self) -> list[_Car]:
         if not self._ranks_by_best_lap:
@@ -732,19 +735,36 @@ class RaceEngine:
             )
         return events
 
+    def _field_lap_ms(self) -> int:
+        """Average valid lap of the whole field (0 = none): what a lap is worth in time."""
+        count = sum(c.valid_count for c in self._cars.values())
+        return round(sum(c.valid_sum for c in self._cars.values()) / count) if count else 0
+
     def _final_order(self) -> list[int]:
-        """The result of a race: penalties cost laps (at the car's average lap) and time."""
-        laps_timed = sum(c.valid_count for c in self._cars.values())
-        field_avg = sum(c.valid_sum for c in self._cars.values()) / laps_timed if laps_timed else 0
+        """The result of a race (see "Ranking" in the module docstring).
 
-        def key(car: _Car) -> tuple[int, int, int]:
-            average = round(car.valid_sum / car.valid_count if car.valid_count else field_avg)
-            if not car.penalty_ms or not average:
-                return -car.laps, car.ranked_time_ms, car.address
-            laps, rest = divmod(car.penalty_ms, average)
-            return laps - car.laps, (car.total_time_ms or 0) + rest, car.address
+        Every car starts behind the cars with more laps and moves up past those it beats, but
+        never past a car it does not beat. So equal penalties never change the order.
+        """
+        lap_ms = self._field_lap_ms()
 
-        return [c.address for c in sorted((self._cars[a] for a in self._ranking), key=key)]
+        def beats(car: _Car, other: _Car) -> bool:
+            """Does ``car`` get past ``other``, which has more laps, thanks to the penalties?"""
+            extra = other.penalty_ms - car.penalty_ms
+            if other.laps == car.laps or extra <= 0 or not lap_ms:
+                return False
+            lost, rest = divmod(extra, lap_ms)
+            theirs = (lost - other.laps, (other.total_time_ms or 0) + rest)
+            return (-car.laps, car.total_time_ms or 0) < theirs
+
+        cars = [self._cars[a] for a in self._ranking]
+        result: list[_Car] = []
+        for car in sorted(cars, key=lambda c: (-c.laps, c.ranked_time_ms, c.address)):
+            i = len(result)
+            while i > 0 and beats(car, result[i - 1]):
+                i -= 1
+            result.insert(i, car)
+        return [c.address for c in result]
 
     def _gap(self, car: _Car, other: _Car) -> tuple[int | None, int]:
         """(gap in ms, gap in laps) of ``car`` behind ``other`` in the current ranking."""
@@ -752,12 +772,24 @@ class RaceEngine:
             if car.best_lap_ms is None or other.best_lap_ms is None:
                 return None, 0
             return car.best_lap_ms - other.best_lap_ms, 0
+        if self._phase is RacePhase.FINISHED:
+            return self._final_gap(car, other)
         laps = self._laps_down(car, other)
         if laps > 0:
             return None, laps
         common = min(car.laps, other.laps)
         gap = car.line_ms[common] + car.penalty_ms - other.line_ms[common] - other.penalty_ms
-        return max(0, gap), 0
+        # Negative: ``other`` got past since then. The gap is known at ``car``'s next crossing.
+        return (gap if gap >= 0 else None), 0
+
+    def _final_gap(self, car: _Car, other: _Car) -> tuple[int | None, int]:
+        """:meth:`_gap` in the result of a race: completed laps, else time plus penalties."""
+        laps = other.laps - car.laps
+        if laps > 0:
+            return None, laps
+        # More laps, but behind because of a penalty: the time ``other`` would need for them.
+        gap = car.ranked_time_ms - other.ranked_time_ms + laps * self._field_lap_ms()
+        return (gap if gap >= 0 else None), 0
 
     def _name_color(self, address: int) -> tuple[str, str]:
         cfg = self._configs.get(address)
@@ -1363,6 +1395,8 @@ class RaceEngine:
         return []
 
     def _finish_race(self, *, aborted: bool = False) -> list[RaceEvent]:
+        # A START that halted this race is not a START for the next one.
+        self._cancel_lights(False)
         events = self._close_incidents_at_end()
         if not aborted:
             events += self._apply_pit_penalties()

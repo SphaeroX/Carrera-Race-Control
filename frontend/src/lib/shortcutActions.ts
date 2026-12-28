@@ -1,5 +1,5 @@
 import { api } from './api'
-import { audioPlayer, loadVolume, saveVolume } from './audio'
+import { audioPlayer, loadVolume, PREFS_EVENT, saveVolume } from './audio'
 import { openTvWindow } from './desktop'
 import { guarded } from './errors'
 import { cancelOrDisconnect, connectTrack } from './connection'
@@ -11,8 +11,7 @@ import { useStore, tNow } from './store'
 // Handlers of the keyboard shortcut actions. They reuse the same API calls and store actions as
 // the buttons they mirror, and respect the same enabled / disabled conditions.
 
-/** Fired on `window` after a shortcut changed a locally stored preference (volume, effects). */
-export const PREFS_EVENT = 'carrera:prefs'
+export { PREFS_EVENT }
 
 /**
  * Fired on `window` by the scan shortcut. The connection bar answers by setting `detail.handled`

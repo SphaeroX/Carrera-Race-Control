@@ -5,6 +5,7 @@ import { audioPlayer } from '../lib/audio'
 import { guarded } from '../lib/errors'
 import { startRace } from '../lib/raceActions'
 import { useStore } from '../lib/store'
+import { useCuWait } from '../lib/useCuWait'
 
 /**
  * CU start sequence (Status.start): 1 = prepare, 2..6 = lights 1..5 on,
@@ -63,6 +64,7 @@ export function StartOverlay({ className }: { className: string }) {
   const t = useT()
   const race = useStore((s) => s.race)
   const go = useJustStarted()
+  const cuWait = useCuWait(race)
   const [busy, setBusy] = useState(false)
   const starting = race.phase === 'starting'
   if (!starting && !(go && race.phase === 'running')) return null
@@ -97,6 +99,11 @@ export function StartOverlay({ className }: { className: string }) {
       >
         {word}
       </p>
+      {cuWait && (
+        <p className="text-2xl font-bold text-amber" data-testid="press-start">
+          {t('rc.lights.press_start')}
+        </p>
+      )}
       {jumped && (
         <div className="flex flex-col gap-1">
           <p className="text-2xl font-bold" data-testid="jumped-by">

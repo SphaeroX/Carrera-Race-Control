@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useFormat, useT } from '../../i18n/useT'
 import { useStore } from '../../lib/store'
+import { useCuWait } from '../../lib/useCuWait'
 import type { CommentaryLine, RaceState } from '../../lib/types'
 
 const GO_HOLD_MS = 1800
@@ -11,6 +12,7 @@ const GO_HOLD_MS = 1800
  */
 export function TvStartLights({ race }: { race: RaceState }) {
   const t = useT()
+  const cuWait = useCuWait(race)
   const [holdGo, setHoldGo] = useState(false)
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -52,6 +54,11 @@ export function TvStartLights({ race }: { race: RaceState }) {
         <div className="tv-lights-label" data-testid="tv-lights-label">
           {go ? t('tv.go') : falseStart ? t('tv.false_start') : light === 1 ? t('lights.prepare') : ''}
         </div>
+        {cuWait && !go && (
+          <div className="tv-lights-sub" data-testid="tv-lights-press">
+            {t('rc.lights.press_start')}
+          </div>
+        )}
         {falseStart && (
           <div className="tv-lights-sub" data-testid="tv-lights-sub">
             {jumped && <b style={{ ['--car' as string]: jumped.color }}>{t('tv.start.jumped', { name: jumped.driver_name || jumped.name })}</b>}

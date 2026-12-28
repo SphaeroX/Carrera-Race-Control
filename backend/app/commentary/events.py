@@ -124,13 +124,10 @@ def _car_state(state: RaceState, address: int) -> CarState | None:
     return next((c for c in state.cars if c.address == address), None)
 
 
-def _is_qualifying(state: RaceState) -> bool:
-    return state.session is not None and state.session.kind is SessionKind.QUALIFYING
-
-
 def _ranks_by_best_lap(state: RaceState) -> bool:
     """Practice, free run and qualifying: P1 is the fastest car, not the one in front."""
-    return state.free_run or state.config.mode is RaceMode.PRACTICE or _is_qualifying(state)
+    session = state.session is not None and state.session.kind is not SessionKind.RACE
+    return session or state.free_run or state.config.mode is RaceMode.PRACTICE
 
 
 def candidates(
@@ -296,7 +293,7 @@ def _finishing_specs(
     facts: dict[str, Any] = {"finish_your_lap": True}
     if event.mode is RaceMode.TIMED:
         return [("finishing_time_up", level, {}, {**facts, "time_is_up": True}, None)]
-    if _is_qualifying(state):  # by laps: the first car home is not the fastest one
+    if _ranks_by_best_lap(state):  # by laps: the first car home is not the fastest one
         return [("finishing_last_lap", level, {}, facts, None)]
     if event.leader is None:
         return [("finishing_leader_home", level, {}, facts, None)]
@@ -367,6 +364,10 @@ def _session_specs(
     if not event.order or state.aborted:  # stopped early: race_stopped said it
         return []
     winner = event.order[0]
+    car = _car_state(state, winner)
+    done = car and (car.laps if event.kind is SessionKind.RACE else car.best_lap_ms)
+    if not done:  # nobody completed a (valid) lap: nobody wins
+        return []
     key = {
         SessionKind.QUALIFYING: "qualifying_finished",
         SessionKind.PRACTICE: "practice_finished",

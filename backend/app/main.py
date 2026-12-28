@@ -27,6 +27,7 @@ from app.api.routes_io import router as io_router
 from app.api.routes_logos import router as logos_router
 from app.api.security import BodyLimitMiddleware, CSRFMiddleware, normalise_origins
 from app.config import REPO_ROOT, AppConfig
+from app.lock import data_dir_lock
 from app.race.store import RaceStore
 from app.service import ControllerError, RaceController
 
@@ -48,17 +49,19 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        store = RaceStore(cfg.db_path)
-        factory = controller_factory or (lambda c, s: RaceController(c, s))
-        controller = factory(cfg, store)
-        app.state.controller = controller
-        await controller.start(autoconnect=autoconnect)
-        log.info("Carrera race control ready")
-        try:
-            yield
-        finally:
-            await controller.shutdown()
-            log.info("Carrera race control stopped")
+        # Before anything is read or tidied up: a second server must not touch the data.
+        with data_dir_lock(cfg.data_dir):
+            store = RaceStore(cfg.db_path)
+            factory = controller_factory or (lambda c, s: RaceController(c, s))
+            controller = factory(cfg, store)
+            app.state.controller = controller
+            await controller.start(autoconnect=autoconnect)
+            log.info("Carrera race control ready")
+            try:
+                yield
+            finally:
+                await controller.shutdown()
+                log.info("Carrera race control stopped")
 
     app = FastAPI(title="Carrera Race Control", lifespan=lifespan)
     allowed_origins = normalise_origins(cfg.cors_origin_list)

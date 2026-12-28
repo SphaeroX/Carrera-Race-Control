@@ -53,18 +53,21 @@ export default function App() {
   // focus, because another device may have changed them.
   useEffect(() => {
     if (ws !== 'open') return
-    const load = () => {
-      void refreshEventData()
+    const loadSettings = () => {
       const before = useStore.getState().settings
       api.getSettings().then(
         (s) => {
-          // A save that landed meanwhile is newer than this answer.
-          if (useStore.getState().settings !== before) return
+          // Something newer landed meanwhile (a save, a change on another device): ask again.
+          if (useStore.getState().settings !== before) return loadSettings()
           useStore.getState().setSettings(s)
           adoptFirstRun(s)
         },
         () => undefined,
       )
+    }
+    const load = () => {
+      void refreshEventData()
+      loadSettings()
     }
     load()
     const on = () => {

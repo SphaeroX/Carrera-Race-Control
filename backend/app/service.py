@@ -275,6 +275,13 @@ def _describe(exc: BaseException) -> str:
     return str(exc) or type(exc).__name__
 
 
+def _clean_address(mode: TrackMode, address: str | None) -> str | None:
+    address = (address or "").strip() or None
+    if mode != "simulator" and address is None:
+        raise ControllerError(422, f"An address is required for {mode} mode", "address_required")
+    return address
+
+
 # --------------------------------------------------------------------------- controller
 
 
@@ -379,8 +386,11 @@ class RaceController:
         # What we believe about the CU's pace car: a toggle that the CU does not report.
         self._pace_out = False
         self._pace_lock = asyncio.Lock()
-        # Our last START press may not have shown up in the CU's lights yet.
+        # Our last START press may not have shown up in the CU's lights yet: they still show
+        # what they showed when we pressed.
         self._press_pending = False
+        self._press_light = 0
+        self._start_link_down: float | None = None  # STARTING without a link since (monotonic)
         self._auto_task: asyncio.Task[None] | None = None
         self._last_link: tuple[TrackMode, str | None] | None = None  # last connected track
         # Who drove the laps of the race in the engine (address -> driver id -> name), and the
@@ -662,6 +672,7 @@ class RaceController:
             await asyncio.sleep(self._tick_interval)
             try:
                 self._tick_pairing()
+                self._tick_start_link()
                 events = self.engine.tick()
                 if events:
                     await self._process_events(events)
@@ -671,6 +682,22 @@ class RaceController:
                 raise
             except Exception:
                 log.exception("engine tick failed")
+
+    def _tick_start_link(self) -> None:
+        """Give a start up (whoever pressed START, countdown running or not) when the CU has
+        not been heard for too long: the race must not begin by itself on a late reconnect."""
+        if self.engine.phase is not RacePhase.STARTING or (
+            self._connected_track() is not None and self._last_status is not None
+        ):
+            self._start_link_down = None
+            return
+        now = time.monotonic()
+        if self._start_link_down is None:
+            self._start_link_down = now
+        elif now - self._start_link_down >= START_LINK_LIMIT_S:
+            log.warning("no link to the CU for too long: the start is given up")
+            self._start_link_down = None
+            self._abort_start()
 
     # ------------------------------------------------------------------ commentary callbacks
 
@@ -983,7 +1010,7 @@ class RaceController:
         changed = bool(events) or after is not before
         if isinstance(msg, Status):
             self._log_start_light(msg, before, after)
-            if msg.start != 0 or (self._last_status is not None and self._last_status.start != 0):
+            if self._answers_press(msg.start):
                 self._press_pending = False  # the CU's lights answer for themselves now
             if after is RacePhase.STARTING:
                 if 2 <= msg.start <= 7:
@@ -1100,6 +1127,7 @@ class RaceController:
     async def connect(
         self, mode: TrackMode, address: str | None, *, persist: bool = True
     ) -> ConnectionInfo:
+        address = _clean_address(mode, address)  # a rejected request changes nothing
         await self._cancel_auto_connect()
         return await self._connect(mode, address, persist=persist)
 
@@ -1107,11 +1135,7 @@ class RaceController:
         self, mode: TrackMode, address: str | None, *, persist: bool, retrying: bool = False
     ) -> ConnectionInfo:
         """``retrying``: a failure is not final, the connection stays "connecting"."""
-        address = (address or "").strip() or None
-        if mode != "simulator" and address is None:
-            raise ControllerError(
-                422, f"An address is required for {mode} mode", "address_required"
-            )
+        address = _clean_address(mode, address)
         async with self._conn_lock:
             await self._teardown()
             self._hold_race()
@@ -1251,7 +1275,13 @@ class RaceController:
     async def _press_start(self, track: TrackInterface) -> None:
         """Press START on the CU; its lights will tell what came of it."""
         self._press_pending = True
+        self._press_light = self._last_status.start if self._last_status is not None else 0
         await track.start()
+
+    def _answers_press(self, light: int) -> bool:
+        """Do the CU's lights show a reaction to our START press? The blinking of a false start
+        (8/9) and a light that did not change are no answer."""
+        return light != self._press_light and not (light in (8, 9) and self._press_light in (8, 9))
 
     async def start_race(self, config: RaceConfig | None = None) -> RaceState:
         track = self._require_track()
@@ -1326,7 +1356,6 @@ class RaceController:
         #    says that its lights are off. After a link loss its first fresh Status decides,
         #    after another full wait.
         await asyncio.sleep(self._start_fallback_s - press_at)
-        down_since: float | None = None
         told = False
         while (
             self.engine.phase is RacePhase.STARTING
@@ -1334,15 +1363,8 @@ class RaceController:
             and not self._restarting  # a false start restart never falls back to the host clock
         ):
             if self._connected_track() is not track or self._last_status is None:
-                now = time.monotonic()
-                down_since = down_since if down_since is not None else now
-                if now - down_since >= START_LINK_LIMIT_S:
-                    log.warning("no link to the CU for too long: the start is given up")
-                    self._abort_start()
-                    return
-                await asyncio.sleep(RESTART_POLL_S)
+                await asyncio.sleep(RESTART_POLL_S)  # given up by _tick_start_link
                 continue
-            down_since = None
             if link != self._link_gen:
                 link = self._link_gen
                 await asyncio.sleep(self._start_fallback_s)
@@ -1809,11 +1831,14 @@ class RaceController:
 
     def _update_event_state(self, fn: Callable[[EventState], None]) -> EventState:
         """Apply ``fn`` to the event state (in place), persist it and refresh the UI."""
+        seats = dict(self._event_state.assignments)
         fn(self._event_state)
         try:
             self.store.save_event_state(self._event_state)
         except Exception:
             log.exception("could not save the event state")
+        if self._event_state.assignments != seats:
+            self.hub.broadcast("assignments_changed", {"assignments": self.assignments()})
         self._mark_dirty()
         self._schedule_apply()  # the assignment may change a controller's effective settings
         return self._event_state
@@ -2152,7 +2177,7 @@ class RaceController:
             self.engine.set_session_rules()
         else:
             self.engine.set_session_rules(
-                qualifying=spec.kind is SessionKind.QUALIFYING, false_start=spec.false_start
+                by_best_lap=spec.kind is not SessionKind.RACE, false_start=spec.false_start
             )
 
     def _apply_idle_config(self) -> None:
@@ -2192,12 +2217,25 @@ class RaceController:
 
         self._update_event_state(start)
         self._active_program = program
+        self._put_race_away()
         self._apply_idle_config()
         return self.get_event()
 
-    def next_session(self) -> EventState:
-        self._require_no_race("change session")
+    def _put_race_away(self) -> None:
+        """A new session begins: the finished race on screen is not its result."""
+        if self.engine.phase is not RacePhase.FINISHED:
+            return
+        self.engine.reset(pressed=self._press_pending)
+        self.engine.race_id = None
+        self._sequence_seen = False
+
+    def next_session(self, leaving: str | None = None) -> EventState:
+        """``leaving``: the session the caller wants to leave. Nothing happens when another one
+        is current already, so a repeated request does not skip a session."""
         current = self._current_session()
+        if leaving is not None and current is not None and current[1].id != leaving:
+            return self.get_event()
+        self._require_no_race("change session")
         if current is None:
             raise ControllerError(409, "No event is running", "invalid_request")
         program, _spec, index = current
@@ -2208,6 +2246,7 @@ class RaceController:
             state.current_index = index + 1
 
         self._update_event_state(advance)
+        self._put_race_away()
         self._apply_idle_config()
         return self.get_event()
 
@@ -2268,8 +2307,8 @@ class RaceController:
             return None
         _program, spec, _index = current
         rows = self._classification(self.race_state())
-        if not rows:
-            return None  # nobody crossed the line: nothing to classify
+        if not any(row.laps for row in rows):
+            return None  # no lap, no race: an earlier result of the session stays
         result = SessionResult(
             session_id=spec.id, kind=spec.kind, race_id=self.engine.race_id, classification=rows
         )

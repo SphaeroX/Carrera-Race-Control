@@ -410,31 +410,30 @@ class RaceStore:
                 ),
             )
 
-    def delete_race(self, race_id: int) -> str | None:
+    def delete_race(self, race_id: int) -> None:
         """Remove a race with its laps; KeyError when unknown.
 
-        A track record set in that race falls back to the best lap left on the layout (or is
-        removed). Returns the name of that layout, None when no record was touched.
+        A track record set in that race falls back to the best lap left on its layout (or is
+        removed).
         """
         with self.transaction():
-            # The lap is compared too: an imported record carries another machine's race id.
-            record = self._conn.execute(
-                "SELECT t.layout AS layout FROM track_records t JOIN races r ON r.id = t.race_id "
-                "WHERE r.id = ? AND r.layout = t.layout AND EXISTS (SELECT 1 FROM laps l "
-                "WHERE l.race_id = r.id AND l.address = t.address AND l.lap_ms = t.lap_ms)",
+            # The lap is compared too: an imported record carries another machine's race id. The
+            # layout is not: it can change during a race, and old races have none.
+            records = self._conn.execute(
+                "SELECT t.layout AS layout FROM track_records t WHERE t.race_id = ? AND EXISTS "
+                "(SELECT 1 FROM laps l WHERE l.race_id = t.race_id AND l.address = t.address "
+                "AND l.lap_ms = t.lap_ms)",
                 (race_id,),
-            ).fetchone()
+            ).fetchall()
             deleted = self._conn.execute("DELETE FROM races WHERE id = ?", (race_id,))
             if deleted.rowcount == 0:
                 raise KeyError(f"Unknown race id {race_id}")
-            if record is None:
-                return None
-            layout = str(record["layout"])
-            self.delete_record(layout)
-            best = next(iter(self.best_laps(layout)), None)
-            if best is not None:
-                self.set_record(self._record_from_lap(layout, best))
-        return layout
+            for record in records:
+                layout = str(record["layout"])
+                self.delete_record(layout)
+                best = next(iter(self.best_laps(layout)), None)
+                if best is not None:
+                    self.set_record(self._record_from_lap(layout, best))
 
     def _record_from_lap(self, layout: str, lap: dict[str, Any]) -> TrackRecordInfo:
         """The record a lap (a row of :meth:`best_laps`) stands for."""

@@ -1,4 +1,4 @@
-import { audioPlayer } from './audio'
+import { audioPlayer, PREFS_EVENT } from './audio'
 import type { SfxName } from './sfxTriggers'
 import { useStore } from './store'
 
@@ -55,6 +55,13 @@ export function setSfxVolume(volume: number): void {
   prefs = { ...prefs, volume }
   savePrefs(prefs)
 }
+
+// Changed in another window (see audio.ts for the volume of the voice).
+window.addEventListener('storage', (e) => {
+  if (e.key !== PREFS_KEY) return
+  prefs = loadSfxPrefs()
+  window.dispatchEvent(new Event(PREFS_EVENT))
+})
 
 interface Note {
   freq: number

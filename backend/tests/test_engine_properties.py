@@ -94,6 +94,11 @@ def test_running_order_without_penalties_is_laps_then_time(steps):
     before: list[int] = []
     for engine, events in _race(steps):
         assert _order(engine) == _by_laps_and_time(engine)
+        leader, *others = [c for c in engine.state.cars if c.position is not None]
+        for car in others:
+            assert (car.gap_to_leader_ms or 0) >= 0
+            if car.gap_to_leader_ms is None and not car.gap_to_leader_laps:
+                assert car.laps < leader.laps  # the leader got past since the last common lap
         moves = [e for e in events if e.type == "position_change"]
         assert len(moves) <= 1  # only the car that crossed gains places
         for move in moves:
@@ -116,7 +121,8 @@ def test_running_order_with_penalties_is_sane_and_repeatable(steps, penalties):
             assert len(set(order)) == len(order)
             orders.append(order)
             for car in engine.state.cars[1 : len(order)]:
-                assert (car.gap_to_leader_ms is None) == (car.gap_to_leader_laps > 0)
+                if car.gap_to_leader_laps > 0:
+                    assert car.gap_to_leader_ms is None
                 assert (car.gap_to_leader_ms or 0) >= 0
         finished = engine.stop()[-1]
         assert sorted(finished.order) == sorted(orders[-1])

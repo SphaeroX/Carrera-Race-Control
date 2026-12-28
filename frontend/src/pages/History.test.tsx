@@ -62,6 +62,12 @@ describe('race list', () => {
   })
 })
 
+it('names no winner for a stopped race', async () => {
+  vi.spyOn(api, 'races').mockResolvedValue({ races: [race(1, { outcome: 'stopped', winner_name: 'Papa' })] })
+  render(<History />)
+  expect(await screen.findByTestId('history-row')).not.toHaveTextContent('Papa')
+})
+
 describe('race detail', () => {
   const detail = (over: Partial<RaceDetail> = {}): RaceDetail => ({
     ...race(7),
@@ -91,6 +97,16 @@ describe('race detail', () => {
     expect(within(rows[1]).getByTestId('result-penalty')).toHaveTextContent('+5 s')
     expect(screen.queryByText('Pit stops')).toBeNull()
     expect(screen.queryByTestId('result-incidents')).toBeNull()
+  })
+
+  it('shows plain standings without a podium for a stopped race', async () => {
+    vi.spyOn(api, 'race').mockResolvedValue(
+      detail({ outcome: 'stopped', results: [car({ address: 0, driver_name: 'Papa', position: 1, laps: 4, total_time_ms: 30_000 })] }),
+    )
+    render(<HistoryDetail id={7} />)
+    expect(await screen.findByTestId('results-table')).toHaveTextContent('Papa')
+    expect(screen.queryByTestId('podium')).toBeNull()
+    expect(screen.getByTestId('stopped-hint')).toHaveTextContent('No winner')
   })
 
   it('says so when a race has no result', async () => {

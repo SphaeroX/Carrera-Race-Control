@@ -19,6 +19,10 @@ class StartEventRequest(BaseModel):
     program_id: Annotated[str, Field(min_length=1, max_length=40)]
 
 
+class NextSessionRequest(BaseModel):
+    session_id: Annotated[str, Field(min_length=1, max_length=40)] | None = None
+
+
 @router.get("/api/programs")
 async def list_programs(request: Request) -> dict[str, Any]:
     return {"programs": controller(request).list_programs()}
@@ -52,8 +56,8 @@ async def start_event(request: Request, body: StartEventRequest) -> EventState:
 
 
 @router.post("/api/event/next", response_model=EventState)
-async def next_session(request: Request) -> EventState:
-    return controller(request).next_session()
+async def next_session(request: Request, body: NextSessionRequest | None = None) -> EventState:
+    return controller(request).next_session(body.session_id if body is not None else None)
 
 
 @router.post("/api/event/stop", response_model=EventState)

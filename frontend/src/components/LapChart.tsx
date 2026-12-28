@@ -48,6 +48,7 @@ export default function LapChart({
           <YAxis
             stroke="#8a96a3"
             domain={['auto', 'auto']}
+            tickCount={4}
             tickFormatter={(v: number) => f.lap(v)}
             width={64}
           />

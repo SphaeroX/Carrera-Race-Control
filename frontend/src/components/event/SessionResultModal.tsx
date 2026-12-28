@@ -25,7 +25,7 @@ export function SessionResultModal() {
 
   const next = async () => {
     setBusy(true)
-    const e = await guarded(() => (hasNext ? api.nextSession() : api.stopEvent()))
+    const e = await guarded(() => (hasNext ? api.nextSession(finished.session_id) : api.stopEvent()))
     setBusy(false)
     if (e) {
       useEventUi.getState().setEvent(e)
@@ -37,7 +37,7 @@ export function SessionResultModal() {
     <Modal label={t('ev.result_title', { name: title })} onClose={close} width="max-w-2xl" testId="session-result">
         <h2 className="mb-1 text-2xl font-black uppercase tracking-widest">{t('ev.result_title', { name: title })}</h2>
         <p className="mb-3 text-sm text-dim">
-          {finished.kind === 'qualifying' ? t('ev.result_qualifying') : t('ev.result_final')}
+          {t(finished.kind === 'race' ? 'ev.result_final' : 'ev.result_qualifying')}
         </p>
         <Classification rows={finished.classification} kind={finished.kind} />
         <div className="mt-4 flex justify-end gap-2">

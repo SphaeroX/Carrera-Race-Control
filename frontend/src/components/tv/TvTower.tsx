@@ -114,6 +114,9 @@ function Tags({ car: c, race }: { car: CarState; race: RaceState }) {
 
 const MAX_FUEL = 15
 
+/** Longer names are set smaller (tv.css), so that they fit beside the tags. */
+const LONG_NAME = 12
+
 function Fuel({ car, threshold }: { car: CarState; threshold: number }) {
   if (car.fuel === null) return <span role="cell" className="tv-fuel">–</span>
   const fill = Math.min(1, car.fuel / MAX_FUEL)
@@ -162,6 +165,7 @@ export function TvTower({ race, codes, mode, reduced, wide = false }: Props) {
         </div>
         {rows.map((c, i) => {
           const cell = towerCell(c, mode, t, f.gap)
+          const name = c.driver_name || c.name
           return (
             <div
               key={c.address}
@@ -175,7 +179,7 @@ export function TvTower({ race, codes, mode, reduced, wide = false }: Props) {
               <span className="tv-bar" aria-hidden />
               <span className="tv-who">
                 <CarLogo logoId={c.logo_id} size="2.2em" className="tv-logo" />
-                <span role="cell" className="tv-name" data-testid="tv-name">{c.driver_name || c.name}</span>
+                <span role="cell" className="tv-name" data-testid="tv-name" data-long={name.length > LONG_NAME}>{name}</span>
                 {/* Shown instead of the name on narrow portrait screens (tv.css). */}
                 <span role="cell" className="tv-code" data-testid="tv-code">{codes.get(c.address) ?? ''}</span>
                 <Tags car={c} race={race} />

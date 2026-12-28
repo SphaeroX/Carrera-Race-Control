@@ -5,7 +5,7 @@ import { advance, dismiss, dropKind, emptyQueue, enqueue, nextWake, type Banner,
 import { bannerForEvent, chequeredBanner, resumeBanner, sessionResultBanner, type BannerContext } from '../../lib/tvBanners'
 import { photoVersion } from '../../lib/drivers'
 import { useStore } from '../../lib/store'
-import type { CarState } from '../../lib/types'
+import type { CarState, Driver } from '../../lib/types'
 
 export interface BannerView {
   banner: Banner
@@ -13,9 +13,8 @@ export interface BannerView {
 }
 
 /** Photo URL of the driver assigned to a car, if that driver has one. */
-function photoFor(car: CarState): string | null {
-  if (!car.driver_id) return null
-  const d = useStore.getState().drivers.find((x) => x.id === car.driver_id)
+function photoOf(car: CarState, drivers: Driver[]): string | null {
+  const d = car.driver_id ? drivers.find((x) => x.id === car.driver_id) : undefined
   return d?.has_photo ? api.driverPhotoUrl(d.id, photoVersion(d.id)) : null
 }
 
@@ -37,19 +36,18 @@ export function useBanners(): BannerView | null {
   const [queue, setQueue] = useState<QueueState>(emptyQueue)
   // `clock` is the time of the last timer wake-up; it drives the exiting flag.
   const [clock, setClock] = useState(0)
-  const ctx = useRef<BannerContext | null>(null)
+  const drivers = useStore((s) => s.drivers)
+  const texts = { t, lap: f.lap, gap: f.gap, photoFor: (car: CarState) => photoOf(car, drivers) }
+  const ctx = useRef(texts)
   useEffect(() => {
-    ctx.current = { cars: useStore.getState().race.cars, t, lap: f.lap, gap: f.gap, photoFor }
+    ctx.current = texts
   })
 
   useEffect(() => {
     const push = (b: Banner | null) => {
       if (b) setQueue((q) => enqueue(q, b, performance.now(), isTrue))
     }
-    const context = (): BannerContext => ({
-      ...(ctx.current as BannerContext),
-      cars: useStore.getState().race.cars,
-    })
+    const context = (): BannerContext => ({ ...ctx.current, cars: useStore.getState().race.cars })
     const seen = new WeakSet<object>(useStore.getState().events)
     let prev = useStore.getState().race
     if (prev.phase === 'finished') push(chequeredBanner(prev, context()))
@@ -68,9 +66,7 @@ export function useBanners(): BannerView | null {
             // The next start may already be under way when the answer arrives.
             if (!result || now.phase !== 'finished') return
             const c = context()
-            const info = now.session
-            const title = info?.name.trim() || c.t(`ev.kind.${result.kind}`)
-            const banner = sessionResultBanner(result, title, now, c)
+            const banner = sessionResultBanner(result, now.session?.name ?? '', now, c)
             const at = performance.now()
             // The session card replaces the plain chequered podium of the same race.
             setQueue((q) => dismiss(q, `chequered:${now.race_id}`, at))
@@ -88,12 +84,14 @@ export function useBanners(): BannerView | null {
         setQueue((q) => dropKind(q, 'overtake', at))
         setClock(at)
       }
-      if (race.phase === 'finished' && prev.phase !== 'finished') push(chequeredBanner(race, c))
-      if (prev.phase === 'finished' && race.phase !== 'finished') {
+      // Without a connection a whole race can go by between two states.
+      const otherRace = race.phase === 'finished' && race.race_id !== null && race.race_id !== prev.race_id
+      if (prev.phase === 'finished' && (race.phase !== 'finished' || otherRace)) {
         // A new race (or a reset): the results leave, nothing of the old race follows them.
         setQueue((q) => (q.active ? dismiss({ ...q, queue: [] }, q.active.banner.id, at) : q))
         setClock(at)
       }
+      if (race.phase === 'finished' && (prev.phase !== 'finished' || otherRace)) push(chequeredBanner(race, c))
       prev = race
     })
   }, [])
@@ -111,5 +109,8 @@ export function useBanners(): BannerView | null {
   }, [queue, clock])
 
   if (!queue.active) return null
-  return { banner: queue.active.banner, exiting: clock + 2 >= queue.active.exitAt }
+  const { banner } = queue.active
+  // The results stay up, and language and photos may load after the race: write them now.
+  const cars = useStore.getState().race.cars
+  return { banner: banner.rewrite?.({ ...texts, cars }) ?? banner, exiting: clock + 2 >= queue.active.exitAt }
 }

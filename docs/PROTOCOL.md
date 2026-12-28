@@ -148,6 +148,7 @@ Server → client only (commands go through REST). Every message is
 | `commentary` | `CommentaryLine` | each line the director decides to speak/show |
 | `commentary_stop` | `{"id": str}` | a higher-priority line interrupts the one playing |
 | `muted` | `{"muted": bool}` | mute toggled |
+| `assignments_changed` | `{"assignments": {address: driver_id}}` | after every change of the seats (clears, moves and deleted drivers included); always the full map, it replaces the client's |
 
 The client reconnects with backoff (1s, 2s, 4s, max 10s) and relies on the
 `snapshot` to resync. Audio: when a `commentary` line has `audio_url`, the
@@ -278,7 +279,7 @@ no face recognition.
 | DELETE | `/api/programs/{id}` | – | `{"programs": EventProgram[]}` |
 | GET | `/api/event` | – | `EventState` |
 | POST | `/api/event/start` | `{"program_id"}` | `EventState` (index 0, results cleared, assignments kept) |
-| POST | `/api/event/next` | – | `EventState` (advance to the next session; `/api/race/start` then runs it with its spec) |
+| POST | `/api/event/next` | `{"session_id"?}` (optional) | `EventState` (advance to the next session; `/api/race/start` then runs it with its spec). `session_id` is the session the client wants to leave: when another one is current, nothing changes and the state is returned, so a repeated request never skips a session |
 | POST | `/api/event/stop` | – | `EventState` (program_id null; results kept until next start) |
 
 While an event is active, `POST /api/race/start` without a body uses the current
@@ -290,12 +291,15 @@ classification as the starting order (slot cars have no physical grid; it is sho
 the UI/TV and to the commentator).
 
 `POST /api/event/start` and `/api/event/next` immediately apply the current
-`SessionSpec` to the race config, so a START pressed on the Control Unit also runs it.
+`SessionSpec` to the race config, so a START pressed on the Control Unit also runs it. A
+finished race on screen is put away (phase `idle`, `race_id` null): the new session is ready to
+start, and the old result is in `EventState.results` and in the history.
 Qualifying sessions run as `timed` (`duration_s`) and are ranked by best valid lap
 (cars without one last); the leaderboard, `race_finished` winner, commentary ("pole")
 and the stored result all use that order. In races, `penalty_ms` is part of the ranking,
 and the final order is frozen in the state, so the leaderboard, the winner and the
-`SessionResult` agree. A re-run of a session replaces its result.
+`SessionResult` agree. A re-run of a session replaces its result,
+unless it ends before anybody has completed a lap: then no result is stored and no `session_finished` is sent.
 `grid_from` is display-only and is also given to the commentator ("starts from P2").
 
 False start (`Status.start` 8/9 while starting): the CU itself aborts the sequence,
@@ -632,9 +636,9 @@ tap).
   shows no light sequence. While it reports light 1 the phase stays `starting` with
   `start_light` 1: the UI asks the user to press START on the CU. When the link drops during
   the start, the first status after the reconnect decides; after 60 s without a link the start
-  is given up (`idle`).
+  is given up (`idle`), however far the countdown was and whoever pressed START.
 - **Stop.** Stop before the regular end of a LAPS / TIMED race sets `aborted` (state and
-  `race_finished`): no winner without a completed lap, no missed pit stop penalties. Stop while
+  `race_finished`): the UI names no winner (plain standings), no missed pit stop penalties. Stop while
   finishing is a regular end. Stop / reset during the countdown go back to `idle` and leave no
   race behind; the rest of that light sequence is ignored. A reset during a race keeps the laps
   driven so far in the history (`stopped`), without `race_finished` or a session result. No
@@ -643,10 +647,15 @@ tap).
   (`link`); connecting to the same BLE / serial track resumes it, another track (once it is
   connected) or the simulator ends it. A failed attempt changes nothing. A link that drops by
   itself is reconnected without a pause and its laps stay valid.
-- **Ranking.** Practice, free run and qualifying rank by best lap (no `position_change`).
+- **Ranking.** Practice, free run and every event session except `race` rank by best lap (no
+  `position_change`).
   Races: a running order; cars are compared at the last lap both completed, so a gap is a time
-  unless a car is really a lap down. In the final order of a race, a car's time penalties are
-  converted into laps at its average lap time, so a penalty also costs places to lapped cars.
+  unless a car is really a lap down, and null (with 0 laps) while it is not known because the
+  car ahead got past since that lap. Final order of a race: cars with the same laps by time
+  plus penalty. Between cars with different laps the difference of their penalties is converted
+  into laps at the average lap time of the whole field, so a penalty also costs places to lapped
+  cars; equal penalties never change the order. Final gaps in laps are the difference of the
+  completed laps.
 - **False start.** Outside a program the rule is `warn`. `start_aborted` / `jumped_address` are
   set until the next countdown light or start; `POST /api/race/start` restarts from there.
   The restart keeps the race, its format and the false start penalties.
@@ -658,10 +667,12 @@ tap).
   becomes null. `RaceSummary` has `outcome` (`finished` / `stopped`; practice is always
   `finished`), `track_mode` and `layout` (store schema v8); `DELETE /api/races/{id}` removes a
   race with its laps (409 `busy` for the race in progress) and returns
-  `{"races": RaceSummary[]}`. A track record set in it falls back to the best lap left in the
-  history; event results keep their classification with `race_id` null. At launch races without
+  `{"races": RaceSummary[]}`. A track record set in it, on whatever layout, falls
+  back to the best lap left in the history; event results keep their classification with
+  `race_id` null. At launch races without
   a lap are removed, and races left open by a crash are closed (`stopped`) with results rebuilt
-  from their laps.
+  from their laps. Only one server can use a `DATA_DIR`: it holds a lock on `carrera.lock` in
+  it, and a second one stops with a message before it touches the data.
 - **Pace car.** `pace_car_out` follows the toggles sent by the app; it is recalled on stop,
   reset, finish and before a start in the app (nothing is sent for a START on the CU), and
   forgotten when another track is connected. It may be wrong after the CU was switched off.

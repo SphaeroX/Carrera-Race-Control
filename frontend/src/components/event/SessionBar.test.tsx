@@ -115,9 +115,71 @@ describe('SessionBar', () => {
     expect(await screen.findByTestId('session-result')).toBeInTheDocument()
     expect(screen.getByTestId('classification')).toHaveTextContent('+5s')
     fireEvent.click(screen.getByTestId('result-next'))
-    await waitFor(() => expect(next).toHaveBeenCalled())
+    await waitFor(() => expect(next).toHaveBeenCalledWith(p.sessions[0].id))
     await waitFor(() => expect(screen.queryByTestId('session-result')).toBeNull())
     expect(useEventUi.getState().event?.current_index).toBe(1)
+  })
+
+  const practice = () => {
+    const p = program()
+    p.sessions[0] = { ...p.sessions[0], kind: 'practice' }
+    const result = {
+      session_id: p.sessions[0].id,
+      kind: 'practice' as const,
+      race_id: 1,
+      finished_at: 'x',
+      classification: [
+        { position: 1, address: 0, driver_id: null, name: 'Ale', laps: 3, best_lap_ms: 7100, total_time_ms: null, penalty_ms: 0 },
+      ],
+    }
+    const at = (i: number, phase: 'idle' | 'starting' | 'finished') =>
+      act(() => useStore.setState({ race: raceState({ phase, session: { session_id: p.sessions[i].id, kind: p.sessions[i].kind } as never }) }))
+    useEventUi.setState({ programs: [p], event: ev({ program_id: p.id, results: [result] }) })
+    vi.spyOn(api, 'event').mockResolvedValue(ev({ program_id: p.id, results: [result] }))
+    at(0, 'finished')
+    return { p, at, end: () => push({ type: 'session_finished', session_id: p.sessions[0].id, kind: 'practice', order: [0] }) }
+  }
+
+  it('says that practice is ordered by the best lap', async () => {
+    const { end } = practice()
+    render(<SessionBar />)
+    end()
+    expect(await screen.findByTestId('session-result')).toHaveTextContent('Ordered by best valid lap.')
+  })
+
+  it('closes the result when another device moves on or starts again', async () => {
+    const { at, end } = practice()
+    render(<SessionBar />)
+    end()
+    await screen.findByTestId('session-result')
+    at(0, 'finished')
+    expect(screen.getByTestId('session-result')).toBeInTheDocument()
+    at(1, 'idle')
+    expect(screen.queryByTestId('session-result')).toBeNull()
+    at(0, 'finished')
+    end()
+    await screen.findByTestId('session-result')
+    at(0, 'starting')
+    expect(screen.queryByTestId('session-result')).toBeNull()
+  })
+
+  it('does not open the result of a session that was already left', async () => {
+    const { at, end } = practice()
+    render(<SessionBar />)
+    end()
+    at(1, 'idle')
+    await act(async () => undefined)
+    expect(screen.queryByTestId('session-result')).toBeNull()
+  })
+
+  it('loads the roster when somebody unknown takes a seat', async () => {
+    const anna = { id: 'anna', name: 'Anna' } as never
+    const drivers = vi.spyOn(api, 'drivers').mockResolvedValue({ drivers: [anna] })
+    render(<SessionBar />)
+    act(() => useStore.getState().applyMessage({ type: 'assignments_changed', data: { assignments: { '0': 'anna' } } }))
+    await waitFor(() => expect(useStore.getState().drivers).toEqual([anna]))
+    act(() => useStore.getState().applyMessage({ type: 'assignments_changed', data: { assignments: { '4': 'anna' } } }))
+    expect(drivers).toHaveBeenCalledTimes(1)
   })
 
   it('toasts a false start with the driver name and the action', () => {
@@ -127,5 +189,6 @@ describe('SessionBar', () => {
     expect(useStore.getState().toasts.at(-1)?.message).toBe('False start by Anna: +5 s penalty')
     push({ type: 'false_start', address: 0, action: 'warn', penalty_ms: 0, at: 'y' })
     expect(useStore.getState().toasts.at(-1)?.message).toBe('False start by Anna!')
+    expect(useStore.getState().toasts.every((x) => x.kind === 'info')).toBe(true) // off the TV
   })
 })

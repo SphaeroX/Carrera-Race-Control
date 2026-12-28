@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { useT } from '../../i18n/useT'
 import { incidentPlace, incidentSector, openIncidents } from '../../lib/incidents'
+import { flagTaker } from '../../lib/tvTiming'
 import type { RaceState } from '../../lib/types'
 
 function Bar({ kind, title, children }: { kind: 'pause' | 'incident' | 'finishing'; title: string; children?: ReactNode }) {
@@ -21,7 +22,7 @@ export function TvAlerts({ race }: { race: RaceState }) {
   if (race.phase !== 'running' && race.phase !== 'paused') return null
   const off = openIncidents(race.cars)
   const reason = race.pause_reason
-  const leader = race.cars.find((c) => c.position === 1)
+  const first = flagTaker(race)
   return (
     <div className="tv-alerts">
       {race.phase === 'paused' && (
@@ -50,9 +51,11 @@ export function TvAlerts({ race }: { race: RaceState }) {
         <Bar
           kind="finishing"
           title={
-            race.config.mode === 'laps' && leader
-              ? t('tv.finishing.laps', { name: leader.driver_name || leader.name })
-              : t('tv.finishing.timed')
+            race.config.mode !== 'laps'
+              ? t('tv.finishing.timed')
+              : first
+                ? t('tv.finishing.laps', { name: first.driver_name || first.name })
+                : t('tv.banner.chequered')
           }
         >
           {t('tv.finishing.sub')}

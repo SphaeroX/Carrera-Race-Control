@@ -167,6 +167,9 @@ function useInProgress(id: number): boolean {
   return useStore((s) => s.race.race_id === id && live(s.race.phase))
 }
 
+/** Ended by Stop: no winner. A row without an end is from before stopped races were marked. */
+const wasStopped = (r: Pick<RaceSummary, 'outcome' | 'finished_at'>) => r.outcome === 'stopped' || r.finished_at === null
+
 function RaceBadges({ race }: { race: Pick<RaceSummary, 'id' | 'outcome' | 'finished_at' | 'track_mode'> }) {
   const t = useT()
   const inProgress = useInProgress(race.id)
@@ -176,8 +179,7 @@ function RaceBadges({ race }: { race: Pick<RaceSummary, 'id' | 'outcome' | 'fini
       {inProgress ? (
         <span className={`${badge} border-go text-go`}>{t('hist.in_progress')}</span>
       ) : (
-        // A row without an end is from before stopped races were marked.
-        (race.outcome === 'stopped' || race.finished_at === null) && (
+        wasStopped(race) && (
           <span className={`${badge} border-amber text-amber`} data-testid="badge-stopped">
             {t('hist.stopped')}
           </span>
@@ -285,7 +287,7 @@ export function History() {
                     <RaceBadges race={r} />
                   </span>
                 </td>
-                <td className="p-2 font-bold">{r.winner_name ?? '–'}</td>
+                <td className="p-2 font-bold">{(!wasStopped(r) && r.winner_name) || '–'}</td>
                 <td className="num p-2 text-right max-sm:hidden">{r.laps}</td>
                 <td className="num p-2 text-right">{f.lap(r.best_lap_ms)}</td>
                 <td className="p-2 text-right max-sm:hidden">
@@ -339,21 +341,25 @@ function Results({ data }: { data: RaceDetail }) {
   }
   return (
     <>
-      <ol className="mt-4 grid gap-3 sm:grid-cols-3" data-testid="podium">
-        {cars.slice(0, 3).map((c, i) => (
-          <li
-            key={c.address}
-            className={`flex min-w-0 items-center gap-3 rounded-lg border-2 bg-panel p-3 ${PODIUM[i]}`}
-            style={{ borderLeftColor: c.color, borderLeftWidth: 8 }}
-          >
-            <span className={`text-4xl font-black ${i === 0 ? 'text-gold' : 'text-dim'}`}>{i + 1}</span>
-            <span className="flex min-w-0 flex-col">
-              <strong className={`truncate ${i === 0 ? 'text-2xl' : 'text-xl'}`}>{name(c)}</strong>
-              <span className="num text-sm text-dim">{byBest ? f.lap(c.best_lap_ms) : gap(c, i === 0)}</span>
-            </span>
-          </li>
-        ))}
-      </ol>
+      {wasStopped(data) ? (
+        <p className="mt-4 text-dim" data-testid="stopped-hint">{t('rc.result.stopped_hint')}</p>
+      ) : (
+        <ol className="mt-4 grid gap-3 sm:grid-cols-3" data-testid="podium">
+          {cars.slice(0, 3).map((c, i) => (
+            <li
+              key={c.address}
+              className={`flex min-w-0 items-center gap-3 rounded-lg border-2 bg-panel p-3 ${PODIUM[i]}`}
+              style={{ borderLeftColor: c.color, borderLeftWidth: 8 }}
+            >
+              <span className={`text-4xl font-black ${i === 0 ? 'text-gold' : 'text-dim'}`}>{i + 1}</span>
+              <span className="flex min-w-0 flex-col">
+                <strong className={`truncate ${i === 0 ? 'text-2xl' : 'text-xl'}`}>{name(c)}</strong>
+                <span className="num text-sm text-dim">{byBest ? f.lap(c.best_lap_ms) : gap(c, i === 0)}</span>
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
       <div className="mt-4 overflow-x-auto">
         <table className="w-full whitespace-nowrap text-left" data-testid="results-table">
           <thead className="text-xs uppercase tracking-widest text-dim">

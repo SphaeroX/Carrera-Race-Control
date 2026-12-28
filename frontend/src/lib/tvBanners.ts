@@ -143,6 +143,7 @@ export function chequeredBanner(race: RaceState, c: BannerContext): Banner {
   return make('chequered', `chequered:${race.race_id}`, c.t(title), {
     subtitle,
     winner: winner !== undefined,
+    rewrite: (now) => chequeredBanner(race, now),
     rows: ranked.map((x) => ({
       pos: x.position ?? 0,
       name: x.driver_name || x.name,
@@ -163,8 +164,11 @@ function isRecord(race: RaceState, address: number, best: number | null): boolea
   return !!r && best !== null && r.race_id === race.race_id && r.address === address && r.lap_ms === best
 }
 
-/** End-of-session classification card: the stored result, with the gaps of the race it came from. */
-export function sessionResultBanner(result: SessionResult, title: string, race: RaceState, c: BannerContext): Banner {
+/**
+ * End-of-session classification card: the stored result, with the gaps of the race it came from.
+ * Titled with the session's name, or its kind when it has none.
+ */
+export function sessionResultBanner(result: SessionResult, name: string, race: RaceState, c: BannerContext): Banner {
   const cars = result.race_id === race.race_id ? race.cars : []
   const drove = result.classification.some((r) => r.laps > 0)
   const first = result.classification[0]
@@ -172,16 +176,17 @@ export function sessionResultBanner(result: SessionResult, title: string, race: 
   const sub = winner
     ? c.t('tv.results.wins', { name: first.name })
     : c.t(!drove ? 'tv.results.empty' : result.kind === 'qualifying' ? 'tv.results.qualifying' : 'tv.results.practice_sub')
-  return make('session_result', `session:${result.session_id}:${result.finished_at}`, title, {
+  return make('session_result', `session:${result.session_id}:${result.finished_at}`, name.trim() || c.t(`ev.kind.${result.kind}`), {
     subtitle: sub,
     winner,
+    rewrite: (now) => sessionResultBanner(result, name, race, now),
     rows: result.classification.map((r) => {
       const car = cars.find((x) => x.address === r.address)
       return {
         pos: r.position,
         name: r.name,
         photo: car ? (c.photoFor?.(car) ?? undefined) : undefined,
-        color: car?.color ?? c.cars.find((x) => x.address === r.address)?.color ?? '#888888',
+        color: car?.color ?? race.cars.find((x) => x.address === r.address)?.color ?? '#888888',
         laps: r.laps,
         best: c.lap(r.best_lap_ms),
         gap: car && r.position > 1 ? towerCell(car, 'gap', c.t, c.gap).text : '',

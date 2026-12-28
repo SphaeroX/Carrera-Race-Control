@@ -37,6 +37,8 @@ def cands(event, lang="en", st=None):
 
 def session_state(kind: SessionKind = SessionKind.RACE, name: str = "Final"):
     st = state()
+    for car in st.cars:
+        car.best_lap_ms = 7000
     st.session = SessionInfo(
         program_id="p",
         program_name="Cup",
@@ -94,6 +96,14 @@ def test_session_finished_lines(lang, kind, key):
     assert "Blu" in cand.text and "{" not in cand.text
     if kind is SessionKind.QUALIFYING:
         assert cand.facts["pole_position"] == "Blu"
+
+
+@pytest.mark.parametrize("kind", list(SessionKind))
+def test_session_without_a_completed_lap_names_no_winner(kind):
+    st = session_state(kind)
+    for car in st.cars:
+        car.laps, car.best_lap_ms = 0, None
+    assert cands(SessionFinished(session_id="s1", kind=kind, order=[1, 0]), st=st) == []
 
 
 def test_race_finished_line_is_left_to_session_finished_during_an_event():
@@ -257,14 +267,19 @@ def test_event_block_is_data_not_instructions():
         assert word in build_system_prompt(lang, "family")
 
 
-def test_no_overtake_lines_in_qualifying():
+BY_BEST_LAP = [SessionKind.PRACTICE, SessionKind.QUALIFYING]
+
+
+@pytest.mark.parametrize("kind", BY_BEST_LAP)
+def test_no_overtake_lines_when_ranked_by_best_lap(kind):
     overtake = PositionChange(address=1, old_position=2, new_position=1, passed_address=0)
-    assert cands(overtake, st=session_state(SessionKind.QUALIFYING)) == []
+    assert cands(overtake, st=session_state(kind)) == []
     assert cands(overtake, st=session_state(SessionKind.RACE))
 
 
-def test_qualifying_by_laps_has_no_leader_home_and_no_final_lap_line():
-    st = session_state(SessionKind.QUALIFYING)
+@pytest.mark.parametrize("kind", BY_BEST_LAP)
+def test_best_lap_session_by_laps_has_no_leader_home_and_no_final_lap_line(kind):
+    st = session_state(kind)
     (cand,) = cands(FinishingStarted(mode=RaceMode.LAPS, leader=0), st=st)
     assert cand.template_key == "finishing_last_lap"
     assert [c.template_key for c in cands(ev_lap(lap=9), st=st)] == ["lap_completed"]

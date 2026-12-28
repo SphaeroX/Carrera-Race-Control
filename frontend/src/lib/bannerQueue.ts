@@ -5,6 +5,8 @@
  * rules live here so they can be tested without a DOM.
  */
 
+import type { BannerContext } from './tvBanners'
+
 export type BannerKind =
   | 'fastest_lap'
   | 'track_record'
@@ -41,6 +43,8 @@ export interface Banner {
   rows?: ResultRow[]
   /** Results card of a race with a winner: chequered wipe, confetti and a larger first row. */
   winner?: boolean
+  /** Results card: the same card in the language and with the photos of now. */
+  rewrite?: (c: BannerContext) => Banner
 }
 
 export interface ResultRow {

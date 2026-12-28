@@ -146,7 +146,8 @@ export const api = {
     request<{ programs: EventProgram[] }>('DELETE', `/api/programs/${encodeURIComponent(id)}`),
   event: () => request<EventState>('GET', '/api/event'),
   startEvent: (program_id: string) => request<EventState>('POST', '/api/event/start', { program_id }),
-  nextSession: () => request<EventState>('POST', '/api/event/next'),
+  /** Leave `session_id`; when another device already moved on, nothing changes. */
+  nextSession: (session_id: string) => request<EventState>('POST', '/api/event/next', { session_id }),
   stopEvent: () => request<EventState>('POST', '/api/event/stop'),
   exportBundle: (sections: ExportSection[]) =>
     request<ExportBundle>('POST', '/api/export', { sections }),
