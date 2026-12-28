@@ -32,6 +32,7 @@ FastAPI's list of problems); `code` is stable and translated by the UI (see "Err
 | POST | `/api/commentary/mute` | `{"muted": bool}` | `{"muted": bool}` |
 | GET | `/api/records` | – | `{"records": TrackRecordInfo[]}` one per layout, by layout name |
 | DELETE | `/api/records/{layout}` | – | `{"records": TrackRecordInfo[]}` after removing that layout's record (404 `record_not_found` if none) |
+| GET | `/api/best-laps?layout=` | – | `{"layout": str, "laps": BestLapEntry[]}` best valid lap per driver (per car when nobody was assigned), fastest first; without `layout`: the current one. Simulator races are excluded |
 
 Track records: the all-time best *valid* lap per `settings.track.layout`. The
 controller compares every valid `LapCompleted` with the stored record; when it
@@ -146,6 +147,26 @@ The client reconnects with backoff (1s, 2s, 4s, max 10s) and relies on the
 browser plays it (HTMLAudioElement routed through a Web Audio GainNode for
 volume) unless muted or audio output is set to `local`. Only one line plays at
 a time; `commentary_stop` stops it.
+
+## Free timing
+
+With `Settings.free_timing` on (default off; the "Free" choice of the dashboard mode selector), a start/finish crossing of controllers 0–5 while
+the phase is IDLE starts a **free run**: open-ended practice timing without START. Not during
+an event program or while the pairing wizard waits.
+
+- `RaceState.free_run` is true, `phase` is `running` (or `paused`), `config.mode` is `practice`;
+  `race_started` has `free_run: true` and is not spoken. That first crossing starts lap 1.
+- A free run never counts as "a race in progress": START (app or CU), events, arming a driver,
+  pairing and controller writes all work. What replaces it ends it without `race_finished`.
+- It is stored as a race from its first completed lap on. Laps count for the track record.
+- No overdue incidents and no `idle` events; a crossing more than `max_lap_ms` after the
+  previous one starts a new lap instead of completing an invalid one.
+- Stop freezes the result (`finished`); free timing resumes only after a reset. A reset clears
+  the times, the next crossing starts again. Turning the setting off ends the free run.
+
+The dashboard saves mode, laps and duration to `settings.race`, so START on the CU uses them.
+While the CU is only armed (`starting`, no countdown light yet) a change of `settings.race`
+still applies to that race. If the armed light goes out again, the phase returns to `idle`.
 
 ## Sectors and track map
 

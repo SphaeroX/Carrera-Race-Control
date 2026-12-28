@@ -142,7 +142,8 @@ def candidates(
         return display_name(addr, cars)
 
     if isinstance(event, RaceStarted):
-        specs.append(("race_started", prio.HIGH, {}, {"mode": event.mode.value}, None))
+        if not event.free_run:  # nobody pressed START: no "and they're off"
+            specs.append(("race_started", prio.HIGH, {}, {"mode": event.mode.value}, None))
     elif isinstance(event, RaceFinished):
         winner = event.winner if event.winner is not None else next(iter(event.order), None)
         # During an event the session_finished line that follows announces the result.

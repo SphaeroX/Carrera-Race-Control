@@ -138,7 +138,10 @@ export const it: Messages = {
   'controls.pace_car': 'Safety car',
   'controls.pace_car_off': 'Riprendi gara',
   'controls.reset': 'Azzera',
+  'controls.free_hint': 'Allenamento libero: i tempi partono quando un\'auto passa sul traguardo, senza Via.',
+  'controls.free_finished': 'Premi Azzera per riprendere il cronometraggio.',
 
+  'mode.free': 'Libero',
   'mode.practice': 'Prove libere',
   'mode.laps': 'A giri',
   'mode.timed': 'A tempo',
@@ -146,6 +149,7 @@ export const it: Messages = {
   'phase.idle': 'Inattivo',
   'phase.starting': 'Partenza',
   'phase.running': 'In corso',
+  'phase.free_run': 'Giro libero',
   'phase.paused': 'Safety car',
   'phase.finished': 'Terminata',
 
@@ -232,6 +236,7 @@ export const it: Messages = {
   'tv.results.best': 'Miglior giro',
 
   'event.race_started': 'Gara iniziata ({mode})',
+  'event.free_run_started': 'Cronometraggio libero avviato',
   'event.lap_completed': '{name}: giro {lap} in {time}',
   'event.lap_invalid': '{name}: giro {lap} ({time}) non valido per il giro veloce',
   'event.best_lap_overall': '{name}: giro più veloce della gara {time}',
@@ -265,6 +270,10 @@ export const it: Messages = {
   'history.export_json': 'Esporta JSON',
   'history.avg': 'Media',
   'history.pit_stops': 'Soste ai box',
+  'bestlaps.title': 'Migliori giri',
+  'bestlaps.empty': 'Ancora nessun tempo per questo tracciato.',
+  'bestlaps.driver': 'Pilota',
+  'bestlaps.gap': 'Distacco',
   'records.title': 'Record dei tracciati',
   'records.empty': 'Nessun record dei tracciati.',
   'records.layout': 'Tracciato',

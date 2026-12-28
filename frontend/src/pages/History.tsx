@@ -3,6 +3,7 @@ import { useFormat, useT } from '../i18n/useT'
 import { api } from '../lib/api'
 import { apiErrorMessage, guarded } from '../lib/errors'
 import { formatDateTime } from '../lib/format'
+import { BestLapsTable, useBestLaps } from '../components/BestLaps'
 import { CarLogo } from '../components/CarLogo'
 import { LazyLapChart } from '../components/LazyLapChart'
 import { seriesFromLaps } from '../lib/series'
@@ -119,6 +120,46 @@ function TrackRecords() {
   )
 }
 
+/** Every driver's best lap, per track layout. */
+function BestLaps() {
+  const t = useT()
+  const current = useStore((s) => s.settings?.track.layout)
+  const [others, setOthers] = useState<string[]>([])
+  const [picked, setPicked] = useState<string | null>(null)
+  const layout = picked ?? current
+  const { laps, error } = useBestLaps(layout)
+  useEffect(() => {
+    // Every layout with a real lap has a record, unless it was reset.
+    api.getRecords().then(
+      (r) => setOthers(r.records.map((x) => x.layout)),
+      () => undefined, // the track records section below reports the error
+    )
+  }, [])
+  const layouts = [...new Set([...(current ? [current] : []), ...others])]
+  return (
+    <section className="mt-8" aria-label={t('bestlaps.title')} data-testid="best-laps">
+      <div className="mb-2 flex flex-wrap items-center gap-4">
+        <h3 className="text-sm font-bold uppercase tracking-widest text-dim">{t('bestlaps.title')}</h3>
+        {layouts.length > 1 && (
+          <select
+            aria-label={t('records.layout')}
+            className="rounded-md border border-line bg-panel-2 px-2 py-1"
+            value={layout}
+            onChange={(e) => setPicked(e.target.value)}
+          >
+            {layouts.map((l) => (
+              <option key={l} value={l}>
+                {l}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+      {error ? <p role="alert" className="text-signal">{error}</p> : <BestLapsTable laps={laps} full />}
+    </section>
+  )
+}
+
 export function History() {
   const t = useT()
   const f = useFormat()
@@ -158,6 +199,7 @@ export function History() {
           </tbody>
         </table>
       )}
+      <BestLaps />
       <TrackRecords />
     </div>
   )

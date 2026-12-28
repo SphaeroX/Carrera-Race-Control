@@ -120,9 +120,9 @@ def test_armed_then_dropped_back_to_zero_does_not_start():
     engine.prepare(RaceConfig())
     engine.handle(status(1))  # armed: no countdown yet
     assert engine.handle(status(0)) == []
-    assert engine.state.phase is RacePhase.STARTING
-    engine.handle(status(7))
-    assert engine.state.phase is RacePhase.STARTING
+    assert engine.state.phase is RacePhase.IDLE  # taken back, not stuck in STARTING
+    assert engine.handle(status(7)) == []
+    assert engine.state.phase is RacePhase.IDLE
 
 
 def test_physical_cu_start_auto_prepares_from_idle():

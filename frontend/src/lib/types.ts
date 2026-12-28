@@ -197,9 +197,20 @@ export interface TrackRecordInfo {
   set_at: string
 }
 
+/** A driver's best lap on a layout (a car's, when nobody was assigned to it). */
+export interface BestLapEntry {
+  name: string
+  driver_id: string | null
+  address: number
+  lap_ms: number
+  race_id: number
+  raced_at: string
+}
+
 export interface RaceState {
   race_id: number | null
   phase: RacePhase
+  free_run: boolean // free timing without START (phase running): START stays available
   config: RaceConfig
   start_light: number
   race_time_ms: number
@@ -226,7 +237,7 @@ interface EventBase {
   drivers?: Record<number, string>
 }
 export type RaceEvent =
-  | (EventBase & { type: 'race_started'; mode: RaceMode; addresses: number[] })
+  | (EventBase & { type: 'race_started'; mode: RaceMode; addresses: number[]; free_run?: boolean })
   | (EventBase & {
       type: 'lap_completed'
       address: number
@@ -358,6 +369,7 @@ export interface Settings {
   commentary: CommentarySettings
   track: TrackSettings
   race: RaceConfig
+  free_timing: boolean // time laps without START while no race is on
   shortcuts: Record<string, string> // action id -> combo overrides ("" disables)
 }
 

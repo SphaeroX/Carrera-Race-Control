@@ -16,6 +16,7 @@ export function describeEvent(
   const name = (addr: number | null) => (addr !== null && e.drivers?.[addr]) || carName(addr)
   switch (e.type) {
     case 'race_started':
+      if (e.free_run) return t('event.free_run_started')
       return t('event.race_started', { mode: t(`mode.${e.mode}`) })
     case 'lap_completed':
       return t(e.valid ? 'event.lap_completed' : 'event.lap_invalid', {

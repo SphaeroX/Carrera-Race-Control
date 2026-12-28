@@ -1,4 +1,5 @@
 import type {
+  BestLapEntry,
   ConnectionInfo,
   RaceConfig,
   RaceDetail,
@@ -88,6 +89,8 @@ export const api = {
   races: () => request<{ races: RaceSummary[] }>('GET', '/api/races'),
   race: (id: number) => request<RaceDetail>('GET', `/api/races/${id}`),
   exportUrl: (id: number, format: 'csv' | 'json') => `/api/races/${id}/export?format=${format}`,
+  bestLaps: (layout: string) =>
+    request<{ layout: string; laps: BestLapEntry[] }>('GET', `/api/best-laps?layout=${encodeURIComponent(layout)}`),
   getRecords: () => request<{ records: TrackRecordInfo[] }>('GET', '/api/records'),
   deleteRecord: (layout: string) =>
     request<{ records: TrackRecordInfo[] }>('DELETE', `/api/records/${encodeURIComponent(layout)}`),

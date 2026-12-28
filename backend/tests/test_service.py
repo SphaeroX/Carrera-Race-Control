@@ -726,6 +726,24 @@ async def test_first_valid_lap_sets_the_record_and_it_persists(tmp_path: Path) -
     assert events[1].previous_holder
 
 
+async def test_record_and_best_laps_name_the_driver_not_the_car(tmp_path: Path) -> None:
+    ctl = make_controller(tmp_path, FakeTrack(_lap_script(6000, 5500)))
+    anna = ctl.create_driver("Anna", None, "")
+
+    async def body() -> None:
+        await ctl.set_assignments({0: anna.id})
+        await ctl.connect("ble", "AA:BB", persist=False)
+        await wait_for(lambda: len(ctl.engine.laps) == 2)
+        record = ctl.race_state().track_record
+        assert record is not None and record.holder_name == "Anna"
+        assert [(b.name, b.lap_ms) for b in ctl.best_laps("default")] == [("Anna", 5500)]
+        # A renamed driver appears under the new name.
+        ctl.update_driver(anna.id, anna.model_copy(update={"nickname": "Annie"}))
+        assert [b.name for b in ctl.best_laps("default")] == ["Annie"]
+
+    await running(ctl, body)
+
+
 async def test_record_lap_orders_events_and_speaks_only_the_record(tmp_path: Path) -> None:
     ctl = make_controller(tmp_path, FakeTrack(_lap_script(6000, 5500)))
 

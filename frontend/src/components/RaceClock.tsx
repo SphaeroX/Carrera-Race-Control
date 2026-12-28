@@ -33,7 +33,7 @@ export function RaceClock({ race }: { race: RaceState }) {
         className={`mb-1 rounded px-3 py-1 text-sm font-bold uppercase tracking-widest ${PHASE_COLOR[race.phase]}`}
         data-testid="phase-badge"
       >
-        {t(`phase.${race.phase}`)}
+        {t(race.free_run && race.phase === 'running' ? 'phase.free_run' : `phase.${race.phase}`)}
       </span>
     </div>
   )

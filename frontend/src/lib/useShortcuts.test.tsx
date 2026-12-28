@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   mute: vi.fn(),
   connect: vi.fn(),
   disconnect: vi.fn(),
+  putSettings: vi.fn(),
 }))
 
 vi.mock('./api', async (orig) => {
@@ -37,10 +38,12 @@ const press = (key: string, init: KeyboardEventInit = {}, target: Element | Docu
 beforeEach(() => {
   for (const m of Object.values(mocks)) m.mockReset().mockResolvedValue(raceState())
   mocks.mute.mockResolvedValue({ muted: true })
+  mocks.putSettings.mockImplementation(async (s) => ({ ...settingsResponse(), ...s }))
   useStore.setState({
     settings: settingsResponse(),
     race: raceState({ phase: 'idle' }),
     raceOverride: {},
+    freeOverride: null,
     helpOpen: false,
     language: 'en',
   })

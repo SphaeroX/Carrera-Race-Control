@@ -23,6 +23,7 @@ export function settingsResponse(over: Partial<SettingsResponse> = {}): Settings
     },
     track: { mode: 'simulator', address: null, layout: 'Default' },
     race: emptyRace.config,
+    free_timing: false,
     shortcuts: {},
     keys: { elevenlabs: false, anthropic: false, openai: false },
     ...over,

@@ -32,6 +32,11 @@ Design notes
   ``RaceFinished`` fires when every car that has crossed the line is finished, or after a grace
   time of 1.25x the slowest personal best lap (``max_lap_ms`` if none) has passed.
   PRACTICE never finishes by itself.
+* **Free run.** :meth:`begin_free_run` (called by the controller when a car crosses the line in
+  IDLE) times laps as an open-ended PRACTICE without a start sequence: phase RUNNING with
+  ``free_run`` set. A START on the CU replaces it with the idle config's race. No overdue
+  incidents and no ``Idle`` events (cars stop whenever they like), and a crossing after more
+  than ``max_lap_ms`` is a new start pass instead of an invalid lap.
 * **Sectors (Check Lanes).** ``Timer.sector`` 2/3 are Check Lane crossings (1 = start/finish).
   Sector numbering is stable for the whole race and never shifts: the sensors are kept in a
   driving ``order``. With a declared layout (:meth:`RaceEngine.set_declared_sensors`) the order
@@ -194,6 +199,7 @@ class RaceEngine:
         # Light level (1..6) that was showing when the race was stopped / reset: a CU that keeps
         # reporting it has not been pressed again, so it must not auto-prepare a new race.
         self._stale_light: int | None = None
+        self._idle_config = self.config  # config to go back to after a free run
         self._declared: list[int] = []
         # Session rules (event mode): kept across races until changed by the controller.
         self._qualifying = False
@@ -207,6 +213,7 @@ class RaceEngine:
         self._cars: dict[int, _Car] = {a: _Car(a) for a in self._configs}
         self._laps: list[Lap] = []
         self._best: BestLapRecord | None = None
+        self._free_run = False
         self._start_light = 0
         self._fuel_mode = False
         self._pit_lane = False
@@ -309,7 +316,43 @@ class RaceEngine:
         self._reset_runtime()
         self._phase = RacePhase.STARTING
 
+    @property
+    def free_run(self) -> bool:
+        return self._free_run
+
+    @staticmethod
+    def _free_config(config: RaceConfig) -> RaceConfig:
+        incidents = config.incidents.model_copy(update={"detect": False, "auto_pace_car": False})
+        return config.model_copy(update={"mode": RaceMode.PRACTICE, "incidents": incidents})
+
+    def begin_free_run(self) -> list[RaceEvent]:
+        """Start timing without a start sequence (only from IDLE, see the module docstring)."""
+        if self._phase is not RacePhase.IDLE:
+            return []
+        light, fuel, pit = self._start_light, self._fuel_mode, self._pit_lane
+        self._reset_runtime()
+        self._start_light, self._fuel_mode, self._pit_lane = light, fuel, pit
+        self._idle_config = self.config
+        self.config = self._free_config(self.config)
+        self._free_run = True
+        return self._begin_running()
+
+    @property
+    def armed_only(self) -> bool:
+        """STARTING, but the countdown has not begun: the race format can still change."""
+        return self._phase is RacePhase.STARTING and not self._sequence_seen
+
+    def set_idle_config(self, config: RaceConfig) -> None:
+        """The config of the next race; a free run in progress takes over its limits."""
+        if self._free_run:
+            self._idle_config = config
+            self.config = self._free_config(config)
+        else:
+            self.config = config
+
     def reset(self) -> None:
+        if self._free_run:
+            self.config = self._idle_config
         self._apply_rules()
         self._remember_light()
         self._reset_runtime()
@@ -374,7 +417,14 @@ class RaceEngine:
         self._sync_host = self._go_host
         self._last_crossing_ms = 0
         addresses = sorted(a for a in self._configs if a <= 5)
-        return [RaceStarted(mode=self.config.mode, addresses=addresses, race_time_ms=0)]
+        return [
+            RaceStarted(
+                mode=self.config.mode,
+                addresses=addresses,
+                free_run=self._free_run,
+                race_time_ms=0,
+            )
+        ]
 
     # ------------------------------------------------------------------ clock
 
@@ -503,6 +553,7 @@ class RaceEngine:
         return RaceState(
             race_id=self.race_id,
             phase=self._phase,
+            free_run=self._free_run,
             config=self.config.model_copy(),
             start_light=self._start_light,
             race_time_ms=self._race_ms,
@@ -604,13 +655,13 @@ class RaceEngine:
         if self._stale_light is not None and msg.start != self._stale_light:
             self._stale_light = None  # the CU's light changed: levels count again
         if (
-            self._phase in (RacePhase.IDLE, RacePhase.FINISHED)
+            (self._free_run or self._phase in (RacePhase.IDLE, RacePhase.FINISHED))
             and 1 <= msg.start <= 6
             and self._stale_light is None
         ):
             # The user pressed START on the CU itself (an observed transition into the light
             # sequence, not a level left over from before a stop): do not drop the race.
-            self.prepare(self.config)
+            self.prepare(self._idle_config if self._free_run else self.config)
             self._start_light = msg.start
             self._fuel_mode = bool(msg.mode & MODE_FUEL)
             self._pit_lane = bool(msg.mode & MODE_PIT_LANE)
@@ -619,6 +670,10 @@ class RaceEngine:
                 self._sequence_seen = True
             elif msg.start in (0, 7) and self._sequence_seen:
                 events.extend(self._begin_running())
+            elif msg.start == 0 and previous_light == 1:
+                self.reset()  # START was taken back on the CU before the countdown
+                self._fuel_mode = bool(msg.mode & MODE_FUEL)
+                self._pit_lane = bool(msg.mode & MODE_PIT_LANE)
             elif msg.start in (8, 9):
                 self._sequence_seen = False  # false start: stay in STARTING
                 if previous_light not in (8, 9):  # once per false start, not per frame
@@ -751,6 +806,10 @@ class RaceEngine:
         lap_ms = ts_diff(msg.timestamp, car.last_ts)
         if lap_ms < self.config.min_lap_ms:
             return []  # double trigger: ignored, reference timestamp not moved
+        if self._free_run and lap_ms > self.config.max_lap_ms:  # the car took a break
+            car.last_ts = msg.timestamp
+            self._new_lap_marks(car, race_t)
+            return self._clear_incident(car, "crossing", race_t)
 
         events: list[RaceEvent] = self._clear_incident(car, "crossing", race_t)
         valid = lap_ms <= self.config.max_lap_ms
@@ -1013,6 +1072,7 @@ class RaceEngine:
         events = self._close_incidents_at_end() + self._apply_pit_penalties()
         order = [c.address for c in self._standings()]
         self._phase = RacePhase.FINISHED
+        self._free_run = False
         return events + [
             RaceFinished(
                 winner=order[0] if order else None,
@@ -1040,6 +1100,7 @@ class RaceEngine:
             return events
         if (
             self._phase is RacePhase.RUNNING
+            and not self._free_run
             and not self._idle_emitted
             and self._race_ms - self._last_crossing_ms >= self.config.idle_after_s * 1000
         ):

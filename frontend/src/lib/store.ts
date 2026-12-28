@@ -29,6 +29,7 @@ const MAX_EVENTS = 100
 export const emptyRace: RaceState = {
   race_id: null,
   phase: 'idle',
+  free_run: false,
   config: {
     mode: 'practice',
     target_laps: 10,
@@ -87,6 +88,7 @@ export interface AppState extends LiveState {
   toasts: Toast[]
   /** Mode / laps / duration edited before the start (dashboard controls and shortcuts). */
   raceOverride: Partial<RaceConfig>
+  freeOverride: boolean | null // free training picked, not saved yet
   setRaceOverride: (patch: Partial<RaceConfig>) => void
   /** The `?` shortcut help overlay. */
   helpOpen: boolean
@@ -201,6 +203,7 @@ export const useStore = create<AppState>((set, get) => ({
   language: detectLanguage(),
   toasts: [],
   raceOverride: {},
+  freeOverride: null,
   setRaceOverride: (patch) => set((s) => ({ raceOverride: { ...s.raceOverride, ...patch } })),
   helpOpen: false,
   setHelpOpen: (helpOpen) => set({ helpOpen }),

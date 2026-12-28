@@ -72,7 +72,7 @@ export function Dashboard() {
       <SessionBar />
       <div
         data-testid="dashboard-top"
-        className="grid gap-2 min-[1200px]:grid-cols-[minmax(0,1fr)_auto_auto] min-[1200px]:items-stretch"
+        className="grid gap-2 min-[1200px]:grid-cols-[minmax(15rem,1fr)_auto_auto] min-[1200px]:items-stretch"
       >
         <ConnectionBar compact />
         <section
