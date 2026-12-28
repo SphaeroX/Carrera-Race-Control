@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useT } from '../i18n/useT'
-import { api } from '../lib/api'
 import { freshCameraS } from '../lib/camera/position'
+import { deriveDriverCodes } from '../lib/driverCodes'
 import { cumulative, estimateS, pointAt, shortestDelta, tangentAt, toDisplay, type Pt } from '../lib/geometry'
+import { liveCars } from '../lib/liveCars'
 import { useStore } from '../lib/store'
+import { useTrackLayout } from '../lib/useTrackLayout'
 import type { RaceState, TrackLayout } from '../lib/types'
 
 /** Time constants (ms) of the exponential easing toward the estimated position. */
@@ -34,8 +36,6 @@ export function raceClockNow(race: Pick<RaceState, 'phase' | 'race_time_ms'>, re
   return race.phase === 'running' ? race.race_time_ms + Math.max(0, now - receivedAt) : race.race_time_ms
 }
 
-type MapState = { kind: 'loading' } | { kind: 'ready'; layout: TrackLayout } | { kind: 'missing' } | { kind: 'error' }
-
 interface DotRuntime {
   s: number
   anchor: number | null
@@ -47,21 +47,7 @@ export function TrackMap({ className = '' }: { className?: string }) {
   const t = useT()
   const race = useStore((s) => s.race)
   const layoutName = race.layout
-  const [result, setResult] = useState<{ name: string; state: MapState } | null>(null)
-  // A result for another layout name counts as still loading.
-  const state: MapState = result && result.name === layoutName ? result.state : { kind: 'loading' }
-
-  useEffect(() => {
-    let live = true
-    const done = (s: MapState) => live && setResult({ name: layoutName, state: s })
-    api
-      .findLayout(layoutName)
-      .then((layout) => done(layout ? { kind: 'ready', layout } : { kind: 'missing' }))
-      .catch(() => done({ kind: 'error' }))
-    return () => {
-      live = false
-    }
-  }, [layoutName])
+  const state = useTrackLayout(layoutName)
 
   const body = (() => {
     switch (state.kind) {
@@ -88,11 +74,15 @@ export function TrackMap({ className = '' }: { className?: string }) {
 
   return (
     <section className={`rounded-lg border border-line bg-panel p-4 ${className}`} aria-label={t('map.title')}>
-      <h2 className="mb-2 text-sm font-bold uppercase tracking-widest text-dim">{t('map.title')}</h2>
+      <h2 className="mb-1 font-bold text-dim">{t('map.title')}</h2>
       {body}
     </section>
   )
 }
+
+/** A car is never smaller than this on screen (px across), however small the map. */
+const MIN_DOT_PX = 24
+const PAD = 0.08
 
 function MapCanvas({ layout }: { layout: TrackLayout }) {
   const t = useT()
@@ -112,6 +102,27 @@ function MapCanvas({ layout }: { layout: TrackLayout }) {
   const cum = useMemo(() => cumulative(scaled), [scaled])
   const pitS = layout.pit_s
 
+  // Crop to the drawing, so the track fills the panel.
+  const box = useMemo(() => {
+    const xs = scaled.map((p) => p[0])
+    const ys = scaled.map((p) => p[1])
+    const x = Math.min(...xs)
+    const y = Math.min(...ys)
+    return { x: x - PAD, y: y - PAD, w: Math.max(...xs) - x + PAD * 2, h: Math.max(...ys) - y + PAD * 2 }
+  }, [scaled])
+  const svgRef = useRef<SVGSVGElement>(null)
+  // Pixels per map unit, measured; 0 until then (and in tests).
+  const [scale, setScale] = useState(0)
+  useEffect(() => {
+    const el = svgRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(([e]) => setScale(Math.min(e.contentRect.width / box.w, e.contentRect.height / box.h)))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [box])
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+  const r = scale > 0 ? Math.min(0.08, Math.max(0.032, (MIN_DOT_PX * rem) / 32 / scale)) : 0.032
+
   useEffect(() => {
     const dots = new Map<number, DotRuntime>()
     let last = performance.now()
@@ -120,11 +131,11 @@ function MapCanvas({ layout }: { layout: TrackLayout }) {
       const now = performance.now()
       const dt = now - last
       last = now
-      const { race: r, receivedAt } = raceRef.current
-      const raceNow = raceClockNow(r, receivedAt, now)
+      const { race: live, receivedAt } = raceRef.current
+      const raceNow = raceClockNow(live, receivedAt, now)
       // Webcam tracking (lib/camera): a fresh measured position replaces the estimate.
       const camera = useStore.getState().camera
-      for (const c of r.cars) {
+      for (const c of live.cars) {
         const el = dotEls.current.get(c.address)
         if (!el) continue
         const pos = c.track_pos
@@ -158,7 +169,7 @@ function MapCanvas({ layout }: { layout: TrackLayout }) {
           const k = (now - d.flashAt) / FLASH_MS
           if (k >= 0 && k < 1) {
             ring.setAttribute('opacity', String(1 - k))
-            ring.setAttribute('r', String(0.032 + 0.05 * k))
+            ring.setAttribute('r', String(r + 0.05 * k))
           } else ring.setAttribute('opacity', '0')
         }
       }
@@ -166,10 +177,8 @@ function MapCanvas({ layout }: { layout: TrackLayout }) {
     }
     raf = requestAnimationFrame(frame)
     return () => cancelAnimationFrame(raf)
-  }, [scaled, cum, pitS])
+  }, [scaled, cum, pitS, r])
 
-  const pad = 0.08
-  const w = layout.aspect
   const pathD = scaled.map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0]} ${p[1]}`).join(' ') + ' Z'
   const at = (s: number) => pointAt(scaled, s, cum)
   const [sx, sy] = at(0)
@@ -177,14 +186,16 @@ function MapCanvas({ layout }: { layout: TrackLayout }) {
   const arrow = at(0.04)
   const [ax, ay] = tangentAt(scaled, 0.04, cum)
   const angle = (Math.atan2(ay, ax) * 180) / Math.PI
-  const ordered = [...race.cars].sort((a, b) => (a.position ?? 99) - (b.position ?? 99))
+  const ordered = liveCars(race).shown
+  const codes = deriveDriverCodes(race.cars.map((c) => ({ address: c.address, name: c.driver_name || c.name, nickname: null })))
 
   return (
     <svg
       role="img"
       aria-label={t('map.aria')}
       data-testid="track-map"
-      viewBox={`${-pad} ${-pad} ${w + pad * 2} ${1 + pad * 2}`}
+      ref={svgRef}
+      viewBox={`${box.x} ${box.y} ${box.w} ${box.h}`}
       className="max-h-full w-full"
       preserveAspectRatio="xMidYMid meet"
     >
@@ -257,7 +268,7 @@ function MapCanvas({ layout }: { layout: TrackLayout }) {
                 if (el) ringEls.current.set(c.address, el)
                 else ringEls.current.delete(c.address)
               }}
-              r={0.032}
+              r={r}
               fill="none"
               stroke={c.color}
               strokeWidth={0.01}
@@ -269,16 +280,17 @@ function MapCanvas({ layout }: { layout: TrackLayout }) {
                 if (el) camEls.current.set(c.address, el)
                 else camEls.current.delete(c.address)
               }}
-              r={0.045}
+              r={r * 1.4}
               fill="none"
               stroke="#e8ecef"
               strokeWidth={0.009}
               visibility="hidden"
               data-testid="camera-ring"
             />
-            <circle r={0.032} fill={c.color} stroke="#0b0d10" strokeWidth={0.008} />
-            <text fontSize={0.04} fontWeight={800} textAnchor="middle" dominantBaseline="central" fill="#fff" stroke="#000" strokeWidth={0.006} paintOrder="stroke">
-              {stale ? '?' : (c.position ?? '')}
+            <circle r={r} fill={c.color} stroke="#0b0d10" strokeWidth={0.008} />
+            {/* who it is: the position is in the leaderboard and would change all the time */}
+            <text fontSize={r * 1.05} fontWeight={800} textAnchor="middle" dominantBaseline="central" fill="#fff" stroke="#000" strokeWidth={r * 0.28} paintOrder="stroke">
+              {stale ? '?' : codes.get(c.address)}
             </text>
             {stale && <title>{t('map.stale')}</title>}
           </g>

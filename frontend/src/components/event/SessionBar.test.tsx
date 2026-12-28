@@ -1,13 +1,26 @@
 import '@testing-library/jest-dom/vitest'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { SessionBar } from './SessionBar'
+import { SessionBar as Bar } from './SessionBar'
+import { SessionResultModal } from './SessionResultModal'
 import { api } from '../../lib/api'
 import { useEventUi } from '../../lib/eventStore'
 import { newProgram, newSession } from '../../lib/program'
 import { useStore } from '../../lib/store'
+import { useEventSync } from '../../lib/useEventSync'
 import type { EventProgram, EventState, RaceEvent } from '../../lib/types'
 import { car, raceState } from '../../test/fixtures'
+
+/** The bar with what App mounts around it. */
+function SessionBar() {
+  useEventSync()
+  return (
+    <>
+      <Bar />
+      <SessionResultModal />
+    </>
+  )
+}
 
 const program = (): EventProgram => {
   const q = { ...newSession('qualifying', []), duration_s: 300 }

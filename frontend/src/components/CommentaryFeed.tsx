@@ -7,6 +7,8 @@ import { PREFS_EVENT } from '../lib/shortcutActions'
 import { getSfxPrefs, setSfxEnabled, setSfxVolume } from '../lib/sfx'
 import { useStore } from '../lib/store'
 import type { CommentaryLine } from '../lib/types'
+import { Popover } from './Popover'
+import { SpeakerIcon } from './SpeakerIcon'
 
 const PRIORITY_BAR: Record<CommentaryLine['priority'], string> = {
   high: 'border-l-signal',
@@ -61,46 +63,60 @@ export function CommentaryFeed({ fill = false }: { fill?: boolean }) {
       className={`rounded-lg border border-line bg-panel ${fill ? 'flex h-full min-h-0 flex-col p-3' : 'p-4'}`}
       aria-label={t('commentary.title')}
     >
-      <div className={`flex flex-wrap items-center ${fill ? 'mb-2 gap-x-4 gap-y-1' : 'mb-3 gap-4'}`}>
-        <h2 className="text-sm font-bold uppercase tracking-widest text-dim">{t('commentary.title')}</h2>
+      <div className={`flex items-center gap-2 ${fill ? 'mb-2' : 'mb-3'}`}>
+        <h2 className="mr-auto font-bold text-dim">{t('commentary.title')}</h2>
         <button
-          className={`rounded-md px-3 py-1 text-sm font-bold uppercase ${muted ? 'bg-signal text-white' : 'bg-panel-2'}`}
+          type="button"
+          className={`flex min-h-9 min-w-9 items-center justify-center rounded-md border ${muted ? 'border-signal bg-signal text-white' : 'border-line bg-panel-2 hover:border-amber'}`}
           onClick={() => void toggleMute()}
           aria-pressed={muted}
+          aria-label={t(muted ? 'rc.sound.off' : 'rc.sound.on')}
+          title={t(muted ? 'rc.sound.off' : 'rc.sound.on')}
+          data-testid="mute"
         >
-          {muted ? t('commentary.unmute') : t('commentary.mute')}
+          <SpeakerIcon off={muted} />
         </button>
-        <label className="flex items-center gap-2 text-sm text-dim">
-          {t('commentary.volume')}
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.05}
-            value={volume}
-            onChange={(e) => onVolume(Number(e.target.value))}
-          />
-        </label>
-        <button
-          className={`rounded-md px-3 py-1 text-sm font-bold uppercase ${sfx.enabled ? 'bg-go text-black' : 'bg-panel-2'}`}
-          onClick={toggleSfx}
-          aria-pressed={sfx.enabled}
-          data-testid="sfx-toggle"
+        <Popover
+          label={t('rc.sound.menu')}
+          button={t('rc.sound.menu')}
+          testId="sound-menu"
+          buttonClass="min-h-9 rounded-md border border-line bg-panel-2 px-3 text-sm font-bold hover:border-amber"
         >
-          {t('sfx.toggle')}
-        </button>
-        <label className="flex items-center gap-2 text-sm text-dim">
-          {t('sfx.volume')}
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.05}
-            value={sfx.volume}
-            disabled={!sfx.enabled}
-            onChange={(e) => onSfxVolume(Number(e.target.value))}
-          />
-        </label>
+          <label className="flex items-center justify-between gap-3">
+            {t('rc.sound.voice')}
+            <input
+              type="range"
+              aria-label={t('commentary.volume')}
+              min={0}
+              max={1}
+              step={0.05}
+              value={volume}
+              onChange={(e) => onVolume(Number(e.target.value))}
+            />
+          </label>
+          <label className="flex items-center justify-between gap-3">
+            {t('rc.sound.effects')}
+            <input
+              type="range"
+              aria-label={t('sfx.volume')}
+              min={0}
+              max={1}
+              step={0.05}
+              value={sfx.volume}
+              disabled={!sfx.enabled}
+              onChange={(e) => onSfxVolume(Number(e.target.value))}
+            />
+          </label>
+          <button
+            type="button"
+            className={`min-h-9 rounded-md px-3 text-sm font-bold ${sfx.enabled ? 'bg-go text-black' : 'border border-line bg-panel'}`}
+            onClick={toggleSfx}
+            aria-pressed={sfx.enabled}
+            data-testid="sfx-toggle"
+          >
+            {t('sfx.toggle')}
+          </button>
+        </Popover>
       </div>
       {lines.length === 0 ? (
         <p className="text-dim">{t('commentary.empty')}</p>

@@ -47,6 +47,7 @@ from app.race.models import (
     CommentaryPriority,
     CommentarySettings,
     RaceEvent,
+    RaceFinished,
     RaceStarted,
     RaceState,
     TrackRecord,
@@ -84,6 +85,23 @@ EventInfo = Callable[[], EventCommentary | None]
 
 
 _BEST_LAP_KEYS = frozenset({"best_lap_overall", "best_lap_personal"})
+
+
+# Lines that lose their point at the flag (a lone car finishes right after finishing_started).
+_OVER_AT_THE_FLAG = frozenset(
+    {
+        "finishing_time_up",
+        "finishing_leader_home",
+        "finishing_last_lap",
+        "final_lap",
+        "leader_lap",
+        "lap_completed",
+        "low_fuel",
+        "fuel_strategy",
+    }
+)
+# What was queued just before a start and still belongs to it; the rest is the race before.
+_KEPT_AT_START = ("false_start", "driver_assigned", "car_paired")
 
 
 def _superseded_by(cand: Candidate, record: TrackRecord) -> bool:
@@ -202,8 +220,9 @@ class CommentaryDirector:
     # ------------------------------------------------------------------ public API
 
     def update_settings(self, settings: CommentarySettings) -> None:
+        new_language = settings.language != self._settings.language
         self._settings = settings
-        if not settings.enabled:
+        if not settings.enabled or new_language:  # queued lines are in the old language
             self._clear_queue()
         elif not settings.llm_enabled:
             for q in self._queue:
@@ -224,6 +243,12 @@ class CommentaryDirector:
             lang = self._settings.language
             if isinstance(event, RaceStarted):
                 self._strategy_told.clear()
+                self._recent_events.clear()
+                self._remove_where(
+                    lambda q: not q.candidate.template_key.startswith(_KEPT_AT_START)
+                )
+            elif isinstance(event, RaceFinished):
+                self._remove_where(lambda q: q.candidate.template_key in _OVER_AT_THE_FLAG)
             cands = candidates(
                 event,
                 state,

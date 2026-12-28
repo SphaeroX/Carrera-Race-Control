@@ -113,10 +113,33 @@ describe('WhoDriving', () => {
     expect(screen.getAllByTestId('car-tile')[0]).toHaveTextContent('Luca Verdi')
   })
 
-  it('clears all assignments', async () => {
+  it('swaps two drivers and shows where they sit', async () => {
+    useStore.setState({ assignments: { '0': 'anna', '1': 'luca' } })
+    mocks.setAssignments.mockResolvedValue({ assignments: { '0': 'luca', '1': 'anna' } })
+    render(<WhoDriving />)
+    await userEvent.click(screen.getAllByTestId('car-tile')[0])
+    const luca = screen.getAllByTestId('pick-driver').find((b) => b.textContent?.includes('Luca'))!
+    expect(luca).toHaveTextContent('on car 2')
+    await userEvent.click(luca)
+    await waitFor(() => expect(mocks.setAssignments).toHaveBeenCalledWith({ '0': 'luca', '1': 'anna' }))
+  })
+
+  it('warns that changes count at once during a race, not in free training', () => {
+    useStore.setState({ race: { ...emptyRace, phase: 'running' } })
+    const view = render(<WhoDriving />)
+    expect(screen.getByTestId('who-live')).toBeInTheDocument()
+    act(() => useStore.setState({ race: { ...emptyRace, phase: 'running', free_run: true } }))
+    expect(screen.queryByTestId('who-live')).toBeNull()
+    view.unmount()
+  })
+
+  it('clears all assignments after a second tap', async () => {
     useStore.setState({ assignments: { '0': 'luca' } })
     mocks.setAssignments.mockResolvedValue({ assignments: {} })
     render(<WhoDriving />)
+    await userEvent.click(screen.getByTestId('clear-all'))
+    expect(mocks.setAssignments).not.toHaveBeenCalled()
+    expect(screen.getByTestId('clear-all')).toHaveTextContent('Really clear all?')
     await userEvent.click(screen.getByTestId('clear-all'))
     await waitFor(() => expect(mocks.setAssignments).toHaveBeenCalled())
     expect(Object.values(mocks.setAssignments.mock.calls[0][0])).toEqual([null, null, null, null, null, null])

@@ -9,8 +9,11 @@ from app.race.models import (
     BestLap,
     CommentaryPriority,
     CommentarySettings,
+    FalseStart,
+    FinishingStarted,
     Idle,
     PitEntry,
+    RaceMode,
     TrackRecord,
     Verbosity,
 )
@@ -116,9 +119,9 @@ async def test_normal_does_not_interrupt_low():
 
 async def test_stale_lines_are_dropped():
     director, sink, clock = make_director()
+    await director.submit(ev_started(), state())  # HIGH: 10 s
     await director.submit(Idle(seconds=30), state())  # LOW: stale after 4 s
     await director.submit(PitEntry(address=1), state())  # NORMAL: 6 s
-    await director.submit(ev_started(), state())  # HIGH: 10 s
     clock.advance(4.5)
     assert director.queue_size == 3
     line = await director.step()  # HIGH goes first, LOW dropped
@@ -684,3 +687,30 @@ async def test_high_interrupt_speaks_the_template_when_the_deadline_passes():
     high = await director.step()
     assert high is not None and high.source == "template"
     assert sink.stops == [low.id]
+
+
+async def test_a_new_race_drops_the_lines_of_the_one_before():
+    director, _, _ = make_director()
+    await director.submit(ev_finished(), state())
+    await director.submit(PitEntry(address=1), state())
+    await director.submit(FalseStart(address=None, action="warn"), state())
+    await director.submit(ev_started(), state())
+    kept = [q.candidate.template_key for q in director._queue]
+    assert kept == ["false_start_anon", "race_started"]
+
+
+async def test_the_flag_drops_the_finish_your_lap_line():
+    director, _, _ = make_director()
+    await director.submit(FinishingStarted(mode=RaceMode.LAPS, leader=0), state())
+    await director.submit(ev_finished(), state())
+    assert [q.candidate.template_key for q in director._queue] == ["race_finished"]
+
+
+async def test_changing_the_language_drops_queued_lines():
+    director, sink, _ = make_director()
+    await director.submit(ev_started(), state())
+    director.update_settings(CommentarySettings(language="de"))
+    assert director.queue_size == 0
+    await director.submit(BestLap(address=0, lap_ms=7000, overall=True), state())
+    await director.step()
+    assert "sieben Sekunden" in sink.lines[0].text

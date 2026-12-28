@@ -1,7 +1,7 @@
-import type { Messages } from './index'
+import type { en } from './en'
 
 // Italian UI dictionary. Typed against the English key set: a missing key is a type error.
-export const it: Messages = {
+export const it: Record<keyof typeof en, string> = {
   // ---- drivers and assignment (event mode, roster screen): add keys only here
   'nav.drivers': 'Piloti',
   'drivers.limits': 'Pilota non salvato: il nome può avere al massimo {name} caratteri, il soprannome {nickname} e la bio {bio}.',
@@ -341,6 +341,7 @@ export const it: Messages = {
 
   'language.en': 'English',
   'language.it': 'Italiano',
+  'language.de': 'Deutsch',
 
   'verbosity.low': 'Bassa',
   'verbosity.normal': 'Normale',

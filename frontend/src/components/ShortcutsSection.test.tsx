@@ -79,7 +79,7 @@ describe('ShortcutsSection', () => {
 
   it('is translated', () => {
     setup({}, 'it')
-    expect(screen.getByRole('heading', { name: 'Scorciatoie da tastiera' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Scorciatoie da tastiera' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Ripristina tutte le predefinite' })).toBeDisabled()
   })
 })

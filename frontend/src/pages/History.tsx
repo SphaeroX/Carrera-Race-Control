@@ -8,7 +8,7 @@ import { CarLogo } from '../components/CarLogo'
 import { LazyLapChart } from '../components/LazyLapChart'
 import { seriesFromLaps } from '../lib/series'
 import { useStore } from '../lib/store'
-import type { RaceDetail, RaceSummary, TrackRecordInfo } from '../lib/types'
+import type { CarState, Language, RaceDetail, RaceMode, RacePhase, RaceSummary, TrackRecordInfo } from '../lib/types'
 
 type Loaded<T> = { data: T | null; error: string | null; loading: boolean }
 
@@ -63,7 +63,7 @@ function TrackRecords() {
   }
 
   return (
-    <section className="mt-8" aria-label={t('records.title')} data-testid="track-records">
+    <section className="mt-8 overflow-x-auto" aria-label={t('records.title')} data-testid="track-records">
       <h3 className="mb-2 text-sm font-bold uppercase tracking-widest text-dim">{t('records.title')}</h3>
       {error && <p role="alert" className="text-signal">{error}</p>}
       {!error && records.length === 0 && <p className="text-dim">{t('records.empty')}</p>}
@@ -137,7 +137,7 @@ function BestLaps() {
   }, [])
   const layouts = [...new Set([...(current ? [current] : []), ...others])]
   return (
-    <section className="mt-8" aria-label={t('bestlaps.title')} data-testid="best-laps">
+    <section className="mt-8 overflow-x-auto" aria-label={t('bestlaps.title')} data-testid="best-laps">
       <div className="mb-2 flex flex-wrap items-center gap-4">
         <h3 className="text-sm font-bold uppercase tracking-widest text-dim">{t('bestlaps.title')}</h3>
         {layouts.length > 1 && (
@@ -160,40 +160,137 @@ function BestLaps() {
   )
 }
 
+const live = (phase: RacePhase) => phase === 'starting' || phase === 'running' || phase === 'paused'
+
+/** Is this row the race that is on right now (it cannot be deleted)? */
+function useInProgress(id: number): boolean {
+  return useStore((s) => s.race.race_id === id && live(s.race.phase))
+}
+
+function RaceBadges({ race }: { race: Pick<RaceSummary, 'id' | 'outcome' | 'finished_at' | 'track_mode'> }) {
+  const t = useT()
+  const inProgress = useInProgress(race.id)
+  const badge = 'rounded-full border px-2 py-0.5 text-xs font-bold'
+  return (
+    <>
+      {inProgress ? (
+        <span className={`${badge} border-go text-go`}>{t('hist.in_progress')}</span>
+      ) : (
+        // A row without an end is from before stopped races were marked.
+        (race.outcome === 'stopped' || race.finished_at === null) && (
+          <span className={`${badge} border-amber text-amber`} data-testid="badge-stopped">
+            {t('hist.stopped')}
+          </span>
+        )
+      )}
+      {race.track_mode === 'simulator' && (
+        <span className={`${badge} border-line text-dim`} data-testid="badge-simulator">
+          {t('hist.simulator')}
+        </span>
+      )}
+    </>
+  )
+}
+
+/** "Delete" that asks once more in place. */
+function DeleteRace({ id, onDeleted }: { id: number; onDeleted: (races: RaceSummary[]) => void }) {
+  const t = useT()
+  const [confirming, setConfirming] = useState(false)
+  const inProgress = useInProgress(id)
+  const btn = 'min-h-9 rounded-md px-3 py-1 text-sm font-bold'
+  if (inProgress) return null
+  const remove = async () => {
+    setConfirming(false)
+    const res = await guarded(() => api.deleteRace(id))
+    if (res) onDeleted(res.races)
+  }
+  return confirming ? (
+    <span className="inline-flex flex-wrap items-center justify-end gap-2">
+      <button type="button" data-testid="race-confirm-delete" className={`${btn} bg-signal text-white`} onClick={() => void remove()}>
+        {t('hist.delete_confirm')}
+      </button>
+      <button type="button" className={`${btn} bg-panel-2`} onClick={() => setConfirming(false)}>
+        {t('common.cancel')}
+      </button>
+    </span>
+  ) : (
+    <button
+      type="button"
+      data-testid="race-delete"
+      aria-label={t('hist.delete_named', { id })}
+      className={`${btn} bg-panel-2`}
+      onClick={() => setConfirming(true)}
+    >
+      {t('hist.delete')}
+    </button>
+  )
+}
+
+type Filter = 'all' | 'track' | 'simulator'
+const FILTERS: Filter[] = ['all', 'track', 'simulator']
+
 export function History() {
   const t = useT()
   const f = useFormat()
   const { data, error, loading } = useLoad(async () => (await api.races()).races, 'list')
-  const rows: RaceSummary[] = data ?? []
+  const [changed, setChanged] = useState<RaceSummary[] | null>(null)
+  const [filter, setFilter] = useState<Filter>('all')
+  const all: RaceSummary[] = changed ?? data ?? []
+  const sims = all.filter((r) => r.track_mode === 'simulator').length
+  const mixed = sims > 0 && sims < all.length
+  const rows = !mixed || filter === 'all' ? all : all.filter((r) => (r.track_mode === 'simulator') === (filter === 'simulator'))
   return (
     <div className="mx-auto max-w-[1100px] p-4">
-      <h2 className="mb-4 text-2xl font-black uppercase tracking-widest">{t('history.title')}</h2>
+      <h2 className="mb-4 text-2xl font-black uppercase tracking-widest">{t('hist.title')}</h2>
       {loading && <p className="text-dim">{t('common.loading')}</p>}
       {error && <p role="alert" className="text-signal">{error}</p>}
       {!loading && !error && rows.length === 0 && <p className="text-dim">{t('history.empty')}</p>}
+      {mixed && (
+        <div role="group" aria-label={t('hist.filter')} className="mb-3 flex flex-wrap gap-2">
+          {FILTERS.map((x) => (
+            <button
+              key={x}
+              type="button"
+              aria-pressed={filter === x}
+              data-testid={`filter-${x}`}
+              className={`min-h-9 rounded-md border px-3 text-sm font-bold ${filter === x ? 'border-amber bg-panel-2' : 'border-line text-dim'}`}
+              onClick={() => setFilter(x)}
+            >
+              {t(`hist.filter.${x}`)}
+            </button>
+          ))}
+        </div>
+      )}
       {rows.length > 0 && (
         <table className="w-full text-left" data-testid="history-table">
           <thead className="text-xs uppercase tracking-widest text-dim">
             <tr>
-              <th className="p-2">{t('history.date')}</th>
-              <th className="p-2">{t('history.mode')}</th>
+              <th className="p-2">{t('hist.race')}</th>
               <th className="p-2">{t('history.winner')}</th>
-              <th className="p-2 text-right">{t('history.laps')}</th>
-              <th className="p-2 text-right">{t('history.best')}</th>
+              <th className="p-2 text-right max-sm:hidden">{t('hist.total_laps')}</th>
+              <th className="p-2 text-right">{t('hist.best')}</th>
+              <th className="p-2 max-sm:hidden" />
             </tr>
           </thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.id} className="border-t border-line hover:bg-panel">
+              <tr key={r.id} className="border-t border-line hover:bg-panel" data-testid="history-row">
                 <td className="p-2">
-                  <a className="underline" href={`#/history/${r.id}`}>
+                  <a className="font-semibold underline" href={`#/history/${r.id}`}>
                     {formatDateTime(r.started_at, f.lang)}
                   </a>
+                  <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-dim">
+                    {t(`hist.mode.${r.mode}`)}
+                    {r.layout && ` · ${r.layout}`}
+                    <RaceBadges race={r} />
+                  </span>
                 </td>
-                <td className="p-2">{t(`mode.${r.mode}`)}</td>
-                <td className="p-2">{r.winner_name ?? '–'}</td>
-                <td className="num p-2 text-right">{r.laps}</td>
+                <td className="p-2 font-bold">{r.winner_name ?? '–'}</td>
+                <td className="num p-2 text-right max-sm:hidden">{r.laps}</td>
                 <td className="num p-2 text-right">{f.lap(r.best_lap_ms)}</td>
+                <td className="p-2 text-right max-sm:hidden">
+                  <DeleteRace id={r.id} onDeleted={setChanged} />
+                </td>
               </tr>
             ))}
           </tbody>
@@ -205,14 +302,128 @@ export function History() {
   )
 }
 
-export function HistoryDetail({ id }: { id: number }) {
+const name = (c: CarState) => c.driver_name || c.name
+const PODIUM = ['border-gold', 'border-line', 'border-line']
+
+/** Did the best lap decide (practice, qualifying)? Then the gaps are best lap differences. */
+export function rankedByBestLap(mode: RaceMode, cars: CarState[]): boolean {
+  if (mode === 'practice') return true
+  const [leader, ...rest] = cars
+  const timed = rest.filter((c) => c.best_lap_ms !== null)
+  return (
+    leader?.best_lap_ms != null &&
+    timed.length > 0 &&
+    timed.every((c) => c.gap_to_leader_laps === 0 && c.gap_to_leader_ms === c.best_lap_ms! - leader.best_lap_ms!)
+  )
+}
+
+function Results({ data }: { data: RaceDetail }) {
   const t = useT()
   const f = useFormat()
+  // Cars that never drove say nothing about the race.
+  const cars = data.results.filter((c) => c.laps > 0)
+  if (cars.length === 0) return <p className="mt-4 text-dim">{t('hist.no_result')}</p>
+  const byBest = rankedByBestLap(data.mode, cars)
+  // Races saved before the incident feature lack these fields.
+  const show = {
+    penalty: cars.some((c) => (c.penalty_ms ?? 0) > 0),
+    pits: cars.some((c) => c.pit_stops > 0),
+    incidents: cars.some((c) => (c.incidents ?? 0) > 0),
+    lost: cars.some((c) => (c.incident_lost_ms ?? 0) > 0),
+  }
+  const gap = (c: CarState, first: boolean): string => {
+    if (first) return byBest ? '–' : f.lap(c.total_time_ms === null ? null : c.total_time_ms + (c.penalty_ms ?? 0))
+    if (c.gap_to_leader_laps > 0) return t('gap.laps', { count: c.gap_to_leader_laps })
+    // 0 behind the leader: a time penalty was turned into laps, there is no gap to show.
+    return !c.gap_to_leader_ms ? '–' : f.gap(c.gap_to_leader_ms)
+  }
+  return (
+    <>
+      <ol className="mt-4 grid gap-3 sm:grid-cols-3" data-testid="podium">
+        {cars.slice(0, 3).map((c, i) => (
+          <li
+            key={c.address}
+            className={`flex min-w-0 items-center gap-3 rounded-lg border-2 bg-panel p-3 ${PODIUM[i]}`}
+            style={{ borderLeftColor: c.color, borderLeftWidth: 8 }}
+          >
+            <span className={`text-4xl font-black ${i === 0 ? 'text-gold' : 'text-dim'}`}>{i + 1}</span>
+            <span className="flex min-w-0 flex-col">
+              <strong className={`truncate ${i === 0 ? 'text-2xl' : 'text-xl'}`}>{name(c)}</strong>
+              <span className="num text-sm text-dim">{byBest ? f.lap(c.best_lap_ms) : gap(c, i === 0)}</span>
+            </span>
+          </li>
+        ))}
+      </ol>
+      <div className="mt-4 overflow-x-auto">
+        <table className="w-full whitespace-nowrap text-left" data-testid="results-table">
+          <thead className="text-xs uppercase tracking-widest text-dim">
+            <tr>
+              <th className="p-2">{t('leaderboard.pos')}</th>
+              <th className="p-2">{t('leaderboard.driver')}</th>
+              <th className="p-2 text-right">{t('leaderboard.laps')}</th>
+              <th className="p-2 text-right">{byBest ? t('bestlaps.gap') : t('hist.time_gap')}</th>
+              {show.penalty && <th className="p-2 text-right">{t('ev.penalty')}</th>}
+              <th className="p-2 text-right">{t('hist.best')}</th>
+              <th className="p-2 text-right">{t('history.avg')}</th>
+              {show.pits && <th className="p-2 text-right">{t('history.pit_stops')}</th>}
+              {show.incidents && <th className="p-2 text-right">{t('history.incidents')}</th>}
+              {show.lost && <th className="p-2 text-right">{t('history.incident_lost')}</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {cars.map((c, i) => (
+              <tr key={c.address} className="border-t border-line" data-testid="result-row">
+                <td className="num p-2">{c.position ?? '–'}</td>
+                <td className="p-2 font-semibold">
+                  <span className="mr-2 inline-block h-3 w-3 rounded-full" style={{ background: c.color }} />
+                  <CarLogo logoId={c.logo_id} size={20} className="mr-2 inline-block align-middle" />
+                  {name(c)}
+                </td>
+                <td className="num p-2 text-right">{c.laps}</td>
+                <td className="num p-2 text-right" data-testid="result-gap">{gap(c, i === 0)}</td>
+                {show.penalty && (
+                  <td className="num p-2 text-right text-signal" data-testid="result-penalty">
+                    {(c.penalty_ms ?? 0) > 0 ? `+${(c.penalty_ms / 1000).toLocaleString(f.lang)} s` : ''}
+                  </td>
+                )}
+                <td className="num p-2 text-right">{f.lap(c.best_lap_ms)}</td>
+                <td className="num p-2 text-right">{f.lap(c.avg_lap_ms)}</td>
+                {show.pits && <td className="num p-2 text-right">{c.pit_stops}</td>}
+                {show.incidents && <td className="num p-2 text-right" data-testid="result-incidents">{c.incidents ?? 0}</td>}
+                {show.lost && (
+                  <td className="num p-2 text-right" data-testid="result-incident-lost">
+                    {(c.incident_lost_ms ?? 0) > 0 ? f.lap(c.incident_lost_ms) : '–'}
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {show.penalty && !byBest && <p className="mt-2 text-sm text-dim">{t('hist.penalty_note')}</p>}
+      <h3 className="mb-2 mt-6 text-sm font-bold uppercase tracking-widest text-dim">{t('chart.title')}</h3>
+      <LazyLapChart series={seriesFromLaps(data.laps, cars)} />
+    </>
+  )
+}
+
+/** "10 laps", "5 min" or nothing for practice. */
+function raceLength(t: ReturnType<typeof useT>, lang: Language, d: RaceDetail): string | null {
+  if (d.mode === 'laps') return t('ev.laps_count', { count: d.config.target_laps })
+  if (d.mode === 'timed') return t('evt.min', { n: (Math.round((d.config.duration_s / 60) * 10) / 10).toLocaleString(lang) })
+  return null
+}
+
+export function HistoryDetail({ id }: { id: number }) {
+  const t = useT()
   const language = useStore((s) => s.language)
   const { data, error, loading } = useLoad<RaceDetail>(() => api.race(id), id)
+  const facts = data
+    ? [formatDateTime(data.started_at, language), t(`hist.mode.${data.mode}`), raceLength(t, language, data), data.layout]
+    : []
   return (
     <div className="mx-auto max-w-[1100px] p-4">
-      <a href="#/history" className="text-sm text-dim underline">← {t('history.back')}</a>
+      <a href="#/history" className="text-sm text-dim underline">← {t('hist.back')}</a>
       {loading && <p className="mt-4 text-dim">{t('common.loading')}</p>}
       {error && <p role="alert" className="mt-4 text-signal">{error}</p>}
       {data && (
@@ -222,56 +433,27 @@ export function HistoryDetail({ id }: { id: number }) {
               <h2 className="text-2xl font-black uppercase tracking-widest">
                 {t('history.race_title', { id: data.id })}
               </h2>
-              <p className="text-dim">
-                {formatDateTime(data.started_at, language)} · {t(`mode.${data.mode}`)}
+              <p className="flex flex-wrap items-center gap-2 text-dim" data-testid="race-facts">
+                {facts.filter(Boolean).join(' · ')}
+                <RaceBadges race={data} />
               </p>
             </div>
-            <div className="flex gap-2">
-              <a className="rounded-md bg-panel-2 px-4 py-2 font-bold" href={api.exportUrl(data.id, 'csv')} download>
+            <div className="flex flex-wrap items-center gap-2">
+              <a className="rounded-md bg-panel-2 px-3 py-2 text-sm font-bold" href={api.exportUrl(data.id, 'csv')} download>
                 {t('history.export_csv')}
               </a>
-              <a className="rounded-md bg-panel-2 px-4 py-2 font-bold" href={api.exportUrl(data.id, 'json')} download>
+              <a className="rounded-md bg-panel-2 px-3 py-2 text-sm font-bold" href={api.exportUrl(data.id, 'json')} download>
                 {t('history.export_json')}
               </a>
+              <DeleteRace
+                id={data.id}
+                onDeleted={() => {
+                  window.location.hash = '#/history'
+                }}
+              />
             </div>
           </div>
-          <table className="mt-4 w-full text-left" data-testid="results-table">
-            <thead className="text-xs uppercase tracking-widest text-dim">
-              <tr>
-                <th className="p-2">{t('leaderboard.pos')}</th>
-                <th className="p-2">{t('leaderboard.driver')}</th>
-                <th className="p-2 text-right">{t('leaderboard.laps')}</th>
-                <th className="p-2 text-right">{t('leaderboard.best')}</th>
-                <th className="p-2 text-right">{t('history.avg')}</th>
-                <th className="p-2 text-right">{t('history.pit_stops')}</th>
-                <th className="p-2 text-right">{t('history.incidents')}</th>
-                <th className="p-2 text-right">{t('history.incident_lost')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.results.map((c) => (
-                <tr key={c.address} className="border-t border-line">
-                  <td className="num p-2">{c.position ?? '–'}</td>
-                  <td className="p-2">
-                    <span className="mr-2 inline-block h-3 w-3 rounded-full" style={{ background: c.color }} />
-                    <CarLogo logoId={c.logo_id} size={20} className="mr-2 inline-block align-middle" />
-                    {c.driver_name || c.name}
-                  </td>
-                  <td className="num p-2 text-right">{c.laps}</td>
-                  <td className="num p-2 text-right">{f.lap(c.best_lap_ms)}</td>
-                  <td className="num p-2 text-right">{f.lap(c.avg_lap_ms)}</td>
-                  <td className="num p-2 text-right">{c.pit_stops}</td>
-                  {/* Races saved before the incident feature lack these fields. */}
-                  <td className="num p-2 text-right" data-testid="result-incidents">{c.incidents ?? 0}</td>
-                  <td className="num p-2 text-right" data-testid="result-incident-lost">
-                    {(c.incident_lost_ms ?? 0) > 0 ? f.lap(c.incident_lost_ms) : '–'}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <h3 className="mb-2 mt-6 text-sm font-bold uppercase tracking-widest text-dim">{t('chart.title')}</h3>
-          <LazyLapChart series={seriesFromLaps(data.laps, data.results)} />
+          <Results data={data} />
         </>
       )}
     </div>

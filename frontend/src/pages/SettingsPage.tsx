@@ -1,24 +1,81 @@
-import { useState, type ReactNode } from 'react'
-import { CarsSection } from '../components/CarsSection'
+import { useEffect, useState, type ReactNode } from 'react'
+import { ImportExport } from '../components/event/ImportExport'
+import { Fold } from '../components/Fold'
+import { NumField } from '../components/NumField'
 import { IncidentRulesFields, PitRulesFields } from '../components/RulesEditor'
 import { ShortcutsSection } from '../components/ShortcutsSection'
-import { LogosSection } from '../components/LogosSection'
+import type { TKey } from '../i18n'
 import { useT } from '../i18n/useT'
-import { guarded } from '../lib/errors'
-import { saveSettings } from '../lib/settingsSave'
+import { api } from '../lib/api'
+import { applyPatch, changedFields } from '../lib/settingsPatch'
+import { getSfxPrefs, setSfxEnabled } from '../lib/sfx'
 import { useStore } from '../lib/store'
-import type { CommentarySettings, IncidentRules, Language, PitRules, Settings, Verbosity } from '../lib/types'
+import type { CommentarySettings, Language, Verbosity } from '../lib/types'
+import { useSettingsAutosave, type SaveStatus } from '../lib/useSettingsAutosave'
 
-const input = 'rounded-md border border-line bg-panel-2 px-3 py-2'
-const LANGS: Language[] = ['en', 'it']
+const input = 'w-full min-w-0 rounded-md border border-line bg-panel-2 px-3 py-2 text-base normal-case tracking-normal text-ink'
+const LANGS: Language[] = ['en', 'it', 'de']
 const VERBOSITY: Verbosity[] = ['low', 'normal', 'high']
+const MAX_BUDGET = 100_000_000
+
+const SECTIONS: { id: string; title: TKey }[] = [
+  { id: 'sound', title: 'set.sound' },
+  { id: 'rules', title: 'rules.title' },
+  { id: 'track', title: 'set.track' },
+  { id: 'language', title: 'settings.language' },
+  { id: 'shortcuts', title: 'shortcuts.title' },
+  { id: 'backup', title: 'set.backup' },
+]
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <label className="flex flex-col gap-1 text-xs uppercase tracking-widest text-dim">
+    <label className="flex min-w-0 flex-col gap-1 text-xs uppercase tracking-widest text-dim">
       {label}
       {children}
     </label>
+  )
+}
+
+function Check({
+  label,
+  hint,
+  checked,
+  onChange,
+  testId,
+}: {
+  label: string
+  hint?: string
+  checked: boolean
+  onChange: (v: boolean) => void
+  testId?: string
+}) {
+  return (
+    <label className="flex min-h-11 items-center gap-3">
+      <input
+        type="checkbox"
+        className="h-5 w-5 shrink-0 accent-go"
+        checked={checked}
+        data-testid={testId}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <span className="flex flex-col">
+        {label}
+        {hint && <span className="text-sm text-dim">{hint}</span>}
+      </span>
+    </label>
+  )
+}
+
+function Section({ id, title, children }: { id: string; title?: string; children: ReactNode }) {
+  return (
+    <section
+      id={`settings-${id}`}
+      data-testid={`settings-${id}`}
+      className="flex min-w-0 scroll-mt-32 flex-col gap-4 rounded-lg border border-line bg-panel p-4 min-[900px]:scroll-mt-4"
+    >
+      {title && <h3 className="text-sm font-bold uppercase tracking-widest text-dim">{title}</h3>}
+      {children}
+    </section>
   )
 }
 
@@ -27,72 +84,56 @@ function KeyBadge({ ok, label }: { ok: boolean; label: string }) {
   return (
     <span
       data-testid={`key-${label}`}
-      className={`rounded-full px-3 py-1 text-xs font-bold uppercase ${ok ? 'bg-go text-black' : 'bg-signal text-white'}`}
+      className={`rounded-full px-3 py-1 text-xs font-bold uppercase ${ok ? 'bg-go text-black' : 'bg-panel-2 text-dim'}`}
     >
       {label}: {ok ? t('settings.key_configured') : t('settings.key_missing')}
     </span>
   )
 }
 
-interface Draft {
-  ui_language?: Language
-  track?: Settings['track']
-  commentary?: Partial<CommentarySettings>
-  incidents?: IncidentRules
-  pits?: PitRules
+function StatusLine({ status, onRetry }: { status: SaveStatus; onRetry: () => void }) {
+  const t = useT()
+  return (
+    <p className="flex min-h-6 flex-wrap items-center gap-x-3 text-sm text-dim">
+      <span role="status" data-testid="settings-status" className={status.kind === 'error' ? 'text-signal' : ''}>
+        {status.kind === 'idle' && t('set.autosave')}
+        {status.kind === 'saving' && t('settings.autosave_saving')}
+        {status.kind === 'saved' && <span className="font-bold text-go">{t('settings.autosave_saved')}</span>}
+        {status.kind === 'error' && t('settings.autosave_error', { error: status.message })}
+      </span>
+      {status.kind === 'error' && (
+        <button type="button" className="min-h-9 rounded-md border border-line bg-panel-2 px-3 font-bold" onClick={onRetry}>
+          {t('set.retry')}
+        </button>
+      )}
+    </p>
+  )
 }
 
 export function SettingsPage() {
   const t = useT()
   const loaded = useStore((s) => s.settings)
-  const [draft, setDraft] = useState<Draft | null>(null)
-  const [saving, setSaving] = useState(false)
+  const { patch, status, edit, flush } = useSettingsAutosave()
+  const [layouts, setLayouts] = useState<string[]>([])
+  const [sfxOn, setSfxOn] = useState(() => getSfxPrefs().enabled)
+
+  useEffect(() => {
+    api.layouts().then(
+      (r) => setLayouts(r.layouts.map((l) => l.name)),
+      () => undefined, // offline: the current layout is still listed
+    )
+  }, [])
 
   if (!loaded) return <p className="p-6 text-dim">{t('common.loading')}</p>
-  // Cars are autosaved by CarsSection; the draft only covers the other sections.
-  const s: Settings = {
-    ...loaded,
-    ui_language: draft?.ui_language ?? loaded.ui_language,
-    track: draft?.track ?? loaded.track,
-    commentary: { ...loaded.commentary, ...draft?.commentary },
-    race: {
-      ...loaded.race,
-      incidents: draft?.incidents ?? loaded.race.incidents,
-      pits: draft?.pits ?? loaded.race.pits,
-    },
-  }
-  const layoutOk = s.track.layout.trim().length >= 1 && s.track.layout.length <= 40
-  const edit = (patch: Draft) => setDraft({ ...draft, ...patch })
-  const editCom = (patch: Partial<CommentarySettings>) =>
-    edit({ commentary: { ...draft?.commentary, ...patch } })
+  const s = applyPatch(loaded, patch)
+  const com = s.commentary
+  const editCom = (commentary: Partial<CommentarySettings>) => edit({ commentary })
+  const layoutNames = [...new Set([s.track.layout, ...layouts])]
+  const aiKeyMissing = com.llm_enabled && !loaded.keys[com.llm_provider]
 
-  // Merge the draft into the freshest store settings so autosaved cars are never clobbered.
-  const save = async () => {
-    if (!draft) return
-    setSaving(true)
-    const res = await guarded(() =>
-      saveSettings((cur) => ({
-        ...cur,
-        ui_language: draft.ui_language ?? cur.ui_language,
-        track: draft.track ?? cur.track,
-        commentary: { ...cur.commentary, ...draft.commentary },
-        race: {
-          ...cur.race,
-          incidents: draft.incidents ?? cur.race.incidents,
-          pits: draft.pits ?? cur.race.pits,
-        },
-      })),
-    )
-    setSaving(false)
-    if (res) {
-      useStore.getState().pushToast(t('settings.saved'), 'info')
-      setDraft(null)
-    }
-  }
-
-  const langSelect = (value: Language, onChange: (l: Language) => void, label: string) => (
+  const langSelect = (value: Language, onChange: (l: Language) => void, label: string, testId: string) => (
     <Field label={label}>
-      <select className={input} value={value} onChange={(e) => onChange(e.target.value as Language)}>
+      <select className={input} value={value} data-testid={testId} onChange={(e) => onChange(e.target.value as Language)}>
         {LANGS.map((l) => (
           <option key={l} value={l}>
             {t(`language.${l}`)}
@@ -103,147 +144,179 @@ export function SettingsPage() {
   )
 
   return (
-    <div className="mx-auto flex max-w-[1000px] flex-col gap-6 p-4">
-      <h2 className="text-2xl font-black uppercase tracking-widest">{t('settings.title')}</h2>
+    <div className="mx-auto max-w-[1100px] p-4 pt-0 min-[900px]:grid min-[900px]:grid-cols-[13rem_minmax(0,1fr)] min-[900px]:gap-6">
+      <div className="sticky top-0 z-10 -mx-4 mb-4 flex min-w-0 flex-col gap-2 self-start border-b border-line bg-track px-4 pb-2 pt-4 min-[900px]:mx-0 min-[900px]:mb-0 min-[900px]:border-0 min-[900px]:px-0">
+        <h2 className="text-xl font-black uppercase tracking-widest">{t('settings.title')}</h2>
+        <StatusLine status={status} onRetry={() => void flush()} />
+        <nav aria-label={t('set.nav')} className="flex gap-2 overflow-x-auto min-[900px]:flex-col">
+          {SECTIONS.map((x) => (
+            <button
+              key={x.id}
+              type="button"
+              className="min-h-9 shrink-0 whitespace-nowrap rounded-md border border-line bg-panel px-3 text-left text-sm font-bold hover:border-amber"
+              onClick={() => document.getElementById(`settings-${x.id}`)?.scrollIntoView?.({ block: 'start' })}
+            >
+              {t(x.title)}
+            </button>
+          ))}
+        </nav>
+      </div>
 
-      <CarsSection cars={loaded.cars} />
+      <div className="flex min-w-0 flex-col gap-6 min-[900px]:pt-4">
+        <Section id="sound" title={t('set.sound')}>
+          <div className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
+            <Check label={t('settings.commentary_enabled')} checked={com.enabled} onChange={(enabled) => editCom({ enabled })} />
+            <Check
+              label={t('settings.tts_enabled')}
+              hint={com.tts_enabled && !loaded.keys.elevenlabs ? t('set.key_needed', { name: 'ElevenLabs' }) : undefined}
+              checked={com.tts_enabled}
+              onChange={(tts_enabled) => editCom({ tts_enabled })}
+            />
+            <Check
+              label={t('settings.llm_enabled')}
+              hint={aiKeyMissing ? t('set.key_needed', { name: com.llm_provider === 'openai' ? 'OpenAI' : 'Anthropic' }) : undefined}
+              checked={com.llm_enabled}
+              onChange={(llm_enabled) => editCom({ llm_enabled })}
+            />
+            <Check
+              label={t('set.sfx')}
+              checked={sfxOn}
+              onChange={(on) => {
+                setSfxEnabled(on) // kept in this browser, not on the server
+                setSfxOn(on)
+              }}
+            />
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label={t('settings.verbosity')}>
+              <select className={input} value={com.verbosity} onChange={(e) => editCom({ verbosity: e.target.value as Verbosity })}>
+                {VERBOSITY.map((v) => (
+                  <option key={v} value={v}>
+                    {t(`verbosity.${v}`)}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label={t('settings.audio_output')}>
+              <select
+                className={input}
+                value={com.audio_output}
+                onChange={(e) => editCom({ audio_output: e.target.value as 'browser' | 'local' })}
+              >
+                <option value="browser">{t('settings.audio_browser')}</option>
+                <option value="local">{t('settings.audio_local')}</option>
+              </select>
+            </Field>
+          </div>
+          <Fold title={t('set.advanced')} testId="sound-advanced">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label={t('settings.llm_provider')}>
+                <select
+                  className={input}
+                  data-testid="llm-provider"
+                  value={com.llm_provider}
+                  onChange={(e) => editCom({ llm_provider: e.target.value as CommentarySettings['llm_provider'] })}
+                >
+                  <option value="anthropic">Anthropic</option>
+                  <option value="openai">OpenAI</option>
+                </select>
+              </Field>
+              <Field label={t('settings.voice_id')}>
+                <input
+                  className={input}
+                  value={com.voice_id ?? ''}
+                  placeholder={t('settings.voice_default')}
+                  onChange={(e) => editCom({ voice_id: e.target.value || null })}
+                />
+              </Field>
+              <NumField
+                label={t('settings.session_budget')}
+                min={0}
+                max={MAX_BUDGET}
+                value={com.session_char_budget}
+                onChange={(session_char_budget) => editCom({ session_char_budget })}
+              />
+              <NumField
+                label={t('settings.monthly_budget')}
+                min={0}
+                max={MAX_BUDGET}
+                value={com.monthly_char_budget}
+                onChange={(monthly_char_budget) => editCom({ monthly_char_budget })}
+              />
+            </div>
+            <h4 className="mb-2 mt-4 text-xs uppercase tracking-widest text-dim">{t('settings.keys')}</h4>
+            <div className="flex flex-wrap gap-2">
+              <KeyBadge ok={loaded.keys.elevenlabs} label="ElevenLabs" />
+              <KeyBadge ok={loaded.keys.anthropic} label="Anthropic" />
+              <KeyBadge ok={loaded.keys.openai} label="OpenAI" />
+            </div>
+            <p className="mt-2 text-sm text-dim">{t('settings.keys_hint')}</p>
+          </Fold>
+        </Section>
 
-      <LogosSection />
+        <Section id="rules" title={t('rules.title')}>
+          <p className="text-sm text-dim">{t('rules.hint')}</p>
+          <div className="flex flex-col gap-5" data-testid="race-rules">
+            <PitRulesFields value={s.race.pits} onChange={(pits) => edit({ pits: changedFields(s.race.pits, pits) })} />
+            <IncidentRulesFields
+              value={s.race.incidents}
+              onChange={(incidents) => edit({ incidents: changedFields(s.race.incidents, incidents) })}
+            />
+          </div>
+        </Section>
 
-      <section className="rounded-lg border border-line bg-panel p-4">
-        <h3 className="mb-3 text-sm font-bold uppercase tracking-widest text-dim">{t('settings.track')}</h3>
-        <Field label={t('settings.track_layout')}>
-          <input
-            className={`${input} ${layoutOk ? '' : 'border-signal'}`}
-            value={s.track.layout}
-            minLength={1}
-            maxLength={40}
-            aria-invalid={!layoutOk}
-            data-testid="track-layout"
-            onChange={(e) => edit({ track: { ...s.track, layout: e.target.value } })}
-          />
-        </Field>
-        <p className="mt-2 text-sm text-dim">{t('settings.track_layout_hint')}</p>
-      </section>
-
-      <section className="rounded-lg border border-line bg-panel p-4" data-testid="race-rules">
-        <h3 className="mb-1 text-sm font-bold uppercase tracking-widest text-dim">{t('rules.title')}</h3>
-        <p className="mb-3 text-sm text-dim">{t('rules.hint')}</p>
-        <div className="flex flex-col gap-5">
-          <IncidentRulesFields value={s.race.incidents} onChange={(incidents) => edit({ incidents })} />
-          <PitRulesFields value={s.race.pits} onChange={(pits) => edit({ pits })} />
-        </div>
-      </section>
-
-      <section className="rounded-lg border border-line bg-panel p-4">
-        <h3 className="mb-3 text-sm font-bold uppercase tracking-widest text-dim">{t('settings.language')}</h3>
-        <div className="grid gap-4 sm:grid-cols-2">
-          {langSelect(s.ui_language, (l) => edit({ ui_language: l }), t('settings.ui_language'))}
-          {langSelect(s.commentary.language, (l) => editCom({ language: l }), t('settings.commentary_language'))}
-        </div>
-      </section>
-
-      <section className="rounded-lg border border-line bg-panel p-4">
-        <h3 className="mb-3 text-sm font-bold uppercase tracking-widest text-dim">{t('settings.commentary')}</h3>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <label className="flex items-center gap-3">
-            <input type="checkbox" checked={s.commentary.enabled} onChange={(e) => editCom({ enabled: e.target.checked })} />
-            {t('settings.commentary_enabled')}
-          </label>
-          <label className="flex items-center gap-3">
-            <input type="checkbox" checked={s.commentary.tts_enabled} onChange={(e) => editCom({ tts_enabled: e.target.checked })} />
-            {t('settings.tts_enabled')}
-          </label>
-          <label className="flex items-center gap-3">
-            <input type="checkbox" checked={s.commentary.llm_enabled} onChange={(e) => editCom({ llm_enabled: e.target.checked })} />
-            {t('settings.llm_enabled')}
-          </label>
-          <Field label={t('settings.llm_provider')}>
+        <Section id="track" title={t('set.track')}>
+          <Field label={t('set.layout')}>
             <select
               className={input}
-              data-testid="llm-provider"
-              value={s.commentary.llm_provider}
-              onChange={(e) => editCom({ llm_provider: e.target.value as CommentarySettings['llm_provider'] })}
+              value={s.track.layout}
+              data-testid="track-layout"
+              onChange={(e) => edit({ track: { layout: e.target.value } })}
             >
-              <option value="anthropic">Anthropic</option>
-              <option value="openai">OpenAI</option>
-            </select>
-          </Field>
-          <Field label={t('settings.voice_id')}>
-            <input
-              className={input}
-              value={s.commentary.voice_id ?? ''}
-              placeholder={t('settings.voice_default')}
-              onChange={(e) => editCom({ voice_id: e.target.value || null })}
-            />
-          </Field>
-          <Field label={t('settings.verbosity')}>
-            <select className={input} value={s.commentary.verbosity} onChange={(e) => editCom({ verbosity: e.target.value as Verbosity })}>
-              {VERBOSITY.map((v) => (
-                <option key={v} value={v}>
-                  {t(`verbosity.${v}`)}
+              {layoutNames.map((n) => (
+                <option key={n} value={n}>
+                  {n}
                 </option>
               ))}
             </select>
           </Field>
-          <Field label={t('settings.audio_output')}>
-            <select
-              className={input}
-              value={s.commentary.audio_output}
-              onChange={(e) => editCom({ audio_output: e.target.value as 'browser' | 'local' })}
-            >
-              <option value="browser">{t('settings.audio_browser')}</option>
-              <option value="local">{t('settings.audio_local')}</option>
-            </select>
-          </Field>
-          <Field label={t('settings.session_budget')}>
-            <input
-              type="number"
-              min={0}
-              className={input}
-              value={s.commentary.session_char_budget}
-              onChange={(e) => editCom({ session_char_budget: Math.max(0, Number(e.target.value) || 0) })}
-            />
-          </Field>
-          <Field label={t('settings.monthly_budget')}>
-            <input
-              type="number"
-              min={0}
-              className={input}
-              value={s.commentary.monthly_char_budget}
-              onChange={(e) => editCom({ monthly_char_budget: Math.max(0, Number(e.target.value) || 0) })}
-            />
-          </Field>
-        </div>
-      </section>
+          <p className="text-sm text-dim">
+            {t('set.layout_hint')}{' '}
+            <a className="font-bold text-ink underline" href="#/track">
+              {t('set.layout_link')}
+            </a>
+          </p>
+          <Check
+            label={t('set.auto_connect')}
+            hint={t('set.auto_connect_hint')}
+            checked={s.track.auto_connect ?? false}
+            testId="auto-connect"
+            onChange={(auto_connect) => edit({ track: { auto_connect } })}
+          />
+          <p className="text-sm text-dim">
+            {t('set.cars_hint')}{' '}
+            <a className="font-bold text-ink underline" href="#/garage" data-testid="garage-link">
+              {t('set.cars_link')}
+            </a>
+          </p>
+        </Section>
 
-      <ShortcutsSection />
+        <Section id="language" title={t('settings.language')}>
+          <div className="grid gap-4 sm:grid-cols-2">
+            {langSelect(s.ui_language, (ui_language) => edit({ ui_language }), t('settings.ui_language'), 'ui-language')}
+            {langSelect(com.language, (language) => editCom({ language }), t('settings.commentary_language'), 'commentary-language')}
+          </div>
+        </Section>
 
-      <section className="rounded-lg border border-line bg-panel p-4">
-        <h3 className="mb-3 text-sm font-bold uppercase tracking-widest text-dim">{t('settings.keys')}</h3>
-        <div className="flex flex-wrap gap-3">
-          <KeyBadge ok={loaded.keys.elevenlabs} label="ElevenLabs" />
-          <KeyBadge ok={loaded.keys.anthropic} label="Anthropic" />
-          <KeyBadge ok={loaded.keys.openai} label="OpenAI" />
-        </div>
-        <p className="mt-2 text-sm text-dim">{t('settings.keys_hint')}</p>
-      </section>
+        <Section id="shortcuts" title={t('shortcuts.title')}>
+          <Fold title={t('set.shortcuts_show')}>
+            <ShortcutsSection />
+          </Fold>
+        </Section>
 
-      <div className="flex gap-3">
-        <button
-          className="rounded-md bg-go px-6 py-3 text-lg font-bold uppercase text-black disabled:opacity-40"
-          disabled={saving || draft === null || !layoutOk}
-          onClick={() => void save()}
-        >
-          {t('settings.save')}
-        </button>
-        <button
-          className="rounded-md bg-panel-2 px-6 py-3 text-lg font-bold uppercase disabled:opacity-40"
-          disabled={draft === null}
-          onClick={() => setDraft(null)}
-        >
-          {t('settings.discard')}
-        </button>
+        <Section id="backup" title={t('set.backup')}>
+          <ImportExport />
+        </Section>
       </div>
     </div>
   )

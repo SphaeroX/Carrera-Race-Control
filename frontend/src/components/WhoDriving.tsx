@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useT } from '../i18n/useT'
 import { api, ApiError } from '../lib/api'
-import { ADDRESSES, carSlots, crossingState, driverLabel, rememberDriver } from '../lib/drivers'
+import { ADDRESSES, carSlots, crossingState, driverLabel, rememberDriver, seatChange } from '../lib/drivers'
 import { guarded, notifyError } from '../lib/errors'
 import { useStore } from '../lib/store'
 import type { Driver } from '../lib/types'
@@ -33,6 +33,8 @@ export function WhoDriving() {
   const [picking, setPicking] = useState<Picking>(null)
   const [baseline, setBaseline] = useState(lastAssignment)
   const [timedOut, setTimedOut] = useState(false)
+  const [confirmClear, setConfirmClear] = useState(false)
+  const live = useStore((s) => ['starting', 'running', 'paused'].includes(s.race.phase) && !s.race.free_run)
 
   const slots = carSlots(settingsCars ?? raceCars)
   const byId = new Map(drivers.map((d) => [d.id, d]))
@@ -61,13 +63,27 @@ export function WhoDriving() {
 
   const assign = async (address: number, driver: Driver | null) => {
     setPicking(null)
-    const res = await guarded(() => api.setAssignments({ [String(address)]: driver ? driver.id : null }))
+    const res = await guarded(() =>
+      api.setAssignments(seatChange(useStore.getState().assignments, address, driver?.id ?? null)),
+    )
     if (!res) return
     if (driver) rememberDriver(driver.id)
     useStore.getState().setAssignments(res.assignments)
   }
 
+  // The second tap must come soon: the question goes away on its own.
+  useEffect(() => {
+    if (!confirmClear) return
+    const id = setTimeout(() => setConfirmClear(false), 5000)
+    return () => clearTimeout(id)
+  }, [confirmClear])
+
   const clearAll = async () => {
+    if (!confirmClear) {
+      setConfirmClear(true)
+      return
+    }
+    setConfirmClear(false)
     const body = Object.fromEntries(ADDRESSES.map((a) => [String(a), null]))
     const res = await guarded(() => api.setAssignments(body))
     if (res) useStore.getState().setAssignments(res.assignments)
@@ -116,13 +132,21 @@ export function WhoDriving() {
         <button
           type="button"
           data-testid="clear-all"
-          className="min-h-12 rounded-md border border-line bg-panel-2 px-4 text-base font-bold uppercase tracking-wide hover:border-signal"
+          disabled={Object.keys(assignments).length === 0}
+          className={`min-h-12 rounded-md border px-4 text-base font-bold uppercase tracking-wide disabled:opacity-40 ${
+            confirmClear ? 'border-signal bg-signal text-white' : 'border-line bg-panel-2 hover:border-signal'
+          }`}
           onClick={() => void clearAll()}
         >
-          {t('who.clear_all')}
+          {confirmClear ? t('whod.clear_confirm') : t('who.clear_all')}
         </button>
       </div>
       <p className="text-sm text-dim">{t('who.keep')}</p>
+      {live && (
+        <p className="rounded-md border border-gold px-3 py-2 text-sm text-gold" data-testid="who-live">
+          {t('whod.live')}
+        </p>
+      )}
 
       {armed && (
         <div
@@ -152,7 +176,7 @@ export function WhoDriving() {
         </p>
       )}
 
-      <ul className="grid grid-cols-2 gap-3 min-[900px]:grid-cols-3">
+      <ul className="grid grid-cols-1 gap-3 min-[480px]:grid-cols-2 min-[900px]:grid-cols-3">
         {slots.map((c) => {
           const driver = byId.get(assignments[String(c.address)] ?? '')
           return (
@@ -166,7 +190,7 @@ export function WhoDriving() {
                   name: c.name,
                   driver: driver ? driver.name : t('who.no_driver'),
                 })}
-                className="flex min-h-28 w-full items-center gap-3 rounded-lg border border-line bg-panel-2 p-3 text-left transition-colors hover:border-amber focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber"
+                className="flex min-h-20 w-full items-center min-[480px]:min-h-28 gap-3 rounded-lg border border-line bg-panel-2 p-3 text-left transition-colors hover:border-amber focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber"
                 style={{ borderLeft: `8px solid ${c.color}` }}
                 onClick={() => setPicking({ kind: 'car', address: c.address })}
               >
@@ -175,7 +199,7 @@ export function WhoDriving() {
                   <span className="text-xs font-bold uppercase tracking-widest text-dim">
                     {t('who.controller', { n: c.address + 1 })} · {c.name}
                   </span>
-                  <span className={`truncate text-2xl font-black ${driver ? '' : 'text-dim'}`}>
+                  <span className={driver ? 'truncate text-2xl font-black' : 'text-lg font-bold leading-tight text-dim'}>
                     {driver ? driver.name : t('who.no_driver')}
                   </span>
                   {driver?.nickname && <span className="truncate text-sm text-dim">{driver.nickname}</span>}

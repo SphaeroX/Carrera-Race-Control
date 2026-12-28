@@ -1,15 +1,16 @@
 import '@testing-library/jest-dom/vitest'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { Header } from '../components/Header'
 import { Dashboard } from './Dashboard'
-import { api, ApiError } from '../lib/api'
+import { api } from '../lib/api'
 import { useStore } from '../lib/store'
-import { raceState } from '../test/fixtures'
+import { car, raceState } from '../test/fixtures'
 
 describe('Dashboard 16:9 layout', () => {
   beforeEach(() => {
-    vi.spyOn(api, 'layout').mockRejectedValue(new ApiError(404, null, 'layout_not_found'))
-    useStore.setState({ language: 'en', race: raceState() })
+    vi.spyOn(api, 'findLayout').mockResolvedValue(null)
+    useStore.setState({ language: 'en', race: raceState(), connection: { ...useStore.getState().connection, status: 'connected' }, resultOpen: false })
   })
   afterEach(() => {
     vi.restoreAllMocks()
@@ -31,10 +32,10 @@ describe('Dashboard 16:9 layout', () => {
     expect(root.className).toContain('flex-col')
   })
 
-  it('contains every panel: connection, controls, leaderboard, map, chart, commentary, record, events', () => {
+  it('contains every panel: controls, leaderboard, map, chart, commentary, record, events', () => {
+    vi.spyOn(api, 'findLayout').mockReturnValue(new Promise(() => undefined))
     render(<Dashboard />)
     for (const name of [
-      'Connection',
       'Race controls',
       'Leaderboard',
       'Live track map',
@@ -47,9 +48,40 @@ describe('Dashboard 16:9 layout', () => {
     }
   })
 
+  it('invites to draw a track instead of an empty map, and only before a race', async () => {
+    render(<Dashboard />)
+    expect(await screen.findByTestId('map-invite')).toHaveTextContent('Draw')
+    expect(screen.queryByRole('region', { name: 'Live track map' })).toBeNull()
+    act(() => useStore.setState({ race: raceState({ phase: 'running' }) }))
+    expect(screen.queryByTestId('map-invite')).toBeNull()
+  })
+
+  it('shows the connection steps instead of an empty leaderboard, but never over a race', () => {
+    useStore.setState({ connection: { ...useStore.getState().connection, status: 'disconnected' } })
+    render(<Dashboard />)
+    expect(screen.getByTestId('connect-card')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Leaderboard' })).toBeNull()
+    act(() => useStore.setState({ race: raceState({ phase: 'running' }) }))
+    expect(screen.queryByTestId('connect-card')).toBeNull()
+    expect(screen.getByRole('region', { name: 'Leaderboard' })).toBeInTheDocument()
+    expect(screen.getByTestId('link-lost')).toBeInTheDocument()
+  })
+
+  it('shows the result in place of the leaderboard until it is closed', () => {
+    const cars = [car({ address: 0, name: 'Ale', position: 1, laps: 5 }), car({ address: 1, name: 'Bea', position: 2, laps: 4 })]
+    useStore.setState({ race: raceState({ phase: 'finished', cars }), resultOpen: true })
+    render(<Dashboard />)
+    expect(screen.getByTestId('race-result')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Leaderboard' })).toBeNull()
+    fireEvent.click(screen.getByTestId('result-close'))
+    expect(screen.queryByTestId('race-result')).toBeNull()
+    fireEvent.click(screen.getByTestId('show-result'))
+    expect(screen.getByTestId('race-result')).toBeInTheDocument()
+  })
+
   it('opens the TV view in a named browser window outside the desktop app', () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
-    render(<Dashboard />)
+    render(<Header route={{ name: 'dashboard' }} />)
     fireEvent.click(screen.getByTestId('open-tv'))
     expect(open).toHaveBeenCalledWith('#/tv', 'carrera-tv')
   })
@@ -58,7 +90,7 @@ describe('Dashboard 16:9 layout', () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
     const openTvWindow = vi.fn().mockResolvedValue({ ok: true, displayId: 2 })
     window.carreraDesktop = { isDesktop: true, openTvWindow } as unknown as typeof window.carreraDesktop
-    render(<Dashboard />)
+    render(<Header route={{ name: 'dashboard' }} />)
     fireEvent.click(screen.getByTestId('open-tv'))
     await Promise.resolve()
     expect(openTvWindow).toHaveBeenCalledOnce()
@@ -72,7 +104,7 @@ describe('Dashboard 16:9 layout', () => {
   ])('falls back to a browser window when the desktop call fails (%s)', async (_n, make) => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
     window.carreraDesktop = { isDesktop: true, openTvWindow: make() } as unknown as typeof window.carreraDesktop
-    render(<Dashboard />)
+    render(<Header route={{ name: 'dashboard' }} />)
     fireEvent.click(screen.getByTestId('open-tv'))
     await waitFor(() => expect(open).toHaveBeenCalledWith('#/tv', 'carrera-tv'))
   })

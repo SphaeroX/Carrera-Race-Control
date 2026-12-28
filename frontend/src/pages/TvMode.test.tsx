@@ -3,10 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { CONTROLS_HIDE_MS, TvMode } from './TvMode'
 import { api, ApiError } from '../lib/api'
+import { audioPlayer } from '../lib/audio'
+import { CAPTION_MS } from '../components/tv/TvOverlays'
 import { EXIT_MS } from '../lib/bannerQueue'
 import { GAP_CYCLE_MS } from '../lib/tvTiming'
 import { emptyRace, useStore } from '../lib/store'
-import type { CommentaryLine, RaceEvent } from '../lib/types'
+import type { CommentaryLine, RaceEvent, RaceState } from '../lib/types'
 import { car, raceState, settingsResponse } from '../test/fixtures'
 
 const at = '2026-01-01T00:00:00Z'
@@ -57,6 +59,7 @@ describe('TvMode', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.spyOn(api, 'layout').mockRejectedValue(new ApiError(404, null, 'layout_not_found'))
+    vi.spyOn(api, 'findLayout').mockResolvedValue(null)
     mockMatchMedia(false)
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
     useStore.setState({
@@ -74,11 +77,16 @@ describe('TvMode', () => {
     vi.unstubAllGlobals()
   })
 
-  it('renders the timing tower with unique driver codes and markers', () => {
+  const show = (over: Partial<RaceState>) => act(() => useStore.setState({ race: { ...running(), ...over } }))
+
+  it('renders the timing tower with full names, unique driver codes and markers', () => {
     render(<TvMode />)
     const rows = screen.getAllByTestId('tv-row')
     expect(rows).toHaveLength(3)
     expect(screen.getAllByTestId('tv-code').map((e) => e.textContent)).toEqual(['FUL', 'VER', 'BLU'])
+    expect(screen.getAllByTestId('tv-name').map((e) => e.textContent)).toEqual(['Fulmine', 'Verde', 'Blu'])
+    expect(within(rows[0]).getByTestId('tv-laps')).toHaveTextContent('3/5')
+    expect(within(rows[0]).getByTestId('tv-best')).toHaveAttribute('data-tone', 'purple')
     expect(within(rows[1]).getByTestId('tv-pit')).toBeInTheDocument()
     expect(within(rows[0]).getByTestId('tv-fastest')).toBeInTheDocument()
     expect(within(rows[0]).getByTestId('tv-gap')).toHaveTextContent('LEADER')
@@ -117,28 +125,142 @@ describe('TvMode', () => {
 
     push(ev({ type: 'pit_entry', address: 1 }, 1))
     push(ev({ type: 'best_lap', address: 0, lap_ms: 6900, previous_ms: null, overall: true }, 2))
-    push(ev({ type: 'position_change', address: 2, old_position: 3, new_position: 2, passed_address: 1, approximate: false }, 3))
     expect(screen.getAllByTestId('tv-banner')).toHaveLength(1)
-    expect(screen.getByTestId('tv-banner')).toHaveTextContent('VER IN THE PITS')
+    expect(screen.getByTestId('tv-banner')).toHaveTextContent('Verde IN THE PITS')
 
     // the active banner finishes (visible time + exit), then the highest priority waiting one follows
     tick(3000 + EXIT_MS + 5)
     expect(screen.getAllByTestId('tv-banner')).toHaveLength(1)
     expect(screen.getByTestId('tv-banner')).toHaveAttribute('data-kind', 'fastest_lap')
-    expect(screen.getByTestId('tv-banner')).toHaveTextContent('FUL')
-
-    tick(5200 + EXIT_MS + 5)
-    expect(screen.getByTestId('tv-banner')).toHaveTextContent('BLU ▲ P2')
+    expect(screen.getByTestId('tv-banner')).toHaveTextContent('Fulmine')
   })
 
-  it('announces a track record as a centre card and race-control changes', () => {
+  it('shows an overtake that waited only while the car still holds the place', () => {
+    render(<TvMode />)
+    const overtake = (n: number) =>
+      push(ev({ type: 'position_change', address: 2, old_position: 3, new_position: 2, passed_address: 1, approximate: false }, n))
+    overtake(1)
+    expect(screen.getByTestId('tv-banner')).toHaveTextContent('Blu ▲ P2passes Verde')
+    tick(1000)
+    overtake(2) // the state still has Blu on P3
+    tick(2500 + EXIT_MS)
+    expect(screen.queryByTestId('tv-banner')).toBeNull()
+  })
+
+  it('shows laps, last lap, fuel, pit and penalty tags', () => {
+    const [a, b, c] = cars
+    show({
+      race_time_ms: 20_000,
+      fuel_mode: true,
+      config: { ...running().config, pits: { min_stops: 1, missed_penalty_s: 30 } },
+      cars: [
+        { ...a, last_lap_ms: 7100, fuel: 2, pit_stops: 1, fuel_strategy: { per_lap: 1, laps_left: 1, laps_to_go: 2, must_pit: true, pit_by_lap: 4 } },
+        { ...b, in_pit: false, last_lap_ms: 7000, fuel: 14, penalty_ms: 5000 },
+        { ...c, fuel: 14, pit_stops: 1 },
+        car({ address: 5, name: 'Nobody' }),
+      ],
+    })
+    render(<TvMode />)
+    const rows = screen.getAllByTestId('tv-row')
+    expect(rows).toHaveLength(3) // the car nobody drives is left out
+    expect(within(rows[0]).getByTestId('tv-must-pit')).toHaveTextContent('REFUEL BY L4')
+    expect(within(rows[0]).getByTestId('tv-fuel')).toHaveAttribute('data-tone', 'critical')
+    expect(within(rows[0]).getByTestId('tv-last')).toHaveAttribute('data-tone', 'plain')
+    expect(within(rows[1]).getByTestId('tv-last')).toHaveAttribute('data-tone', 'green')
+    expect(within(rows[1]).getByTestId('tv-penalty')).toHaveTextContent('+5 s')
+    expect(within(rows[1]).getByTestId('tv-stops')).toHaveTextContent('STOP 0/1')
+    expect(within(rows[2]).queryByTestId('tv-stops')).toBeNull()
+  })
+
+  it('uses the whole width without a drawn map and never shows setup buttons', async () => {
+    render(<TvMode />)
+    await act(async () => undefined)
+    expect(screen.getByTestId('tv-tower')).toHaveAttribute('data-wide', 'true')
+    expect(screen.queryByTestId('tv-map')).toBeNull()
+    expect(screen.queryByTestId('map-empty')).toBeNull()
+  })
+
+  it('puts the map beside the tower when there is one', async () => {
+    const points = Array.from({ length: 8 }, (_, i) => [0.5 + 0.4 * Math.cos(i), 0.5 + 0.4 * Math.sin(i)] as [number, number])
+    vi.mocked(api.findLayout).mockResolvedValue({ name: 'default', points, aspect: 1.5, sensors: [], pit_s: null, source: 'drawn', updated_at: at })
+    render(<TvMode />)
+    await act(async () => undefined)
+    expect(screen.getByTestId('tv-tower')).toHaveAttribute('data-wide', 'false')
+    expect(screen.getByTestId('tv-map')).toBeInTheDocument()
+  })
+
+  it('keeps a bar up for the whole pause and announces the restart', () => {
+    render(<TvMode />)
+    show({ phase: 'paused', pause_reason: 'pace_car' })
+    tick(20000)
+    expect(screen.getByTestId('tv-alert')).toHaveTextContent('PACE CAR')
+    show({ phase: 'paused', pause_reason: 'link' })
+    expect(screen.getByTestId('tv-alert')).toHaveTextContent('TRACK DISCONNECTED')
+    show({ phase: 'running' })
+    expect(screen.queryByTestId('tv-alert')).toBeNull()
+    expect(screen.getByTestId('tv-banner')).toHaveAttribute('data-kind', 'control')
+  })
+
+  it('shows the last lap in the header and then the run to the flag', () => {
+    render(<TvMode />)
+    show({ cars: cars.map((c) => ({ ...c, laps: 4 })) })
+    expect(screen.getByTestId('tv-lap')).toHaveTextContent('FINAL LAP')
+    expect(screen.queryByTestId('tv-card')).toBeNull()
+    show({ cars: cars.map((c, i) => ({ ...c, laps: i ? 4 : 5 })), finishing: true })
+    expect(screen.getByTestId('tv-lap')).toHaveTextContent('FINISH')
+    expect(screen.getByTestId('tv-alert')).toHaveTextContent('Fulmine HAS FINISHEDFinish your lap!')
+  })
+
+  it('colours the clock of a timed race and replaces it when the time is up', () => {
+    const config = { ...running().config, mode: 'timed' as const }
+    show({ config, remaining_ms: 59_000 })
+    render(<TvMode />)
+    expect(screen.getByTestId('tv-clock')).toHaveAttribute('data-tone', 'warn')
+    show({ config, remaining_ms: 9_000 })
+    expect(screen.getByTestId('tv-clock')).toHaveAttribute('data-tone', 'critical')
+    show({ config, remaining_ms: 0, finishing: true })
+    expect(screen.queryByTestId('tv-clock')).toBeNull()
+    expect(screen.getByTestId('tv-lap')).toHaveTextContent('TIME UP')
+    expect(screen.getByTestId('tv-alert')).toHaveTextContent('Finish your lap!')
+  })
+
+  it('names who jumped the start until the lights begin again', () => {
+    render(<TvMode />)
+    show({ phase: 'starting', start_light: 0, start_aborted: true, jumped_address: 1 })
+    expect(screen.getByTestId('tv-lights')).toHaveAttribute('data-false', 'true')
+    expect(screen.getByTestId('tv-lights-sub')).toHaveTextContent('Verde went too early')
+    show({ phase: 'starting', start_light: 1 })
+    expect(screen.queryByTestId('tv-lights-sub')).toBeNull()
+  })
+
+  it('says that a race was stopped instead of waving the flag', () => {
+    render(<TvMode />)
+    show({ phase: 'finished', aborted: true })
+    expect(screen.getByTestId('tv-card')).toHaveTextContent('RACE STOPPED')
+    expect(screen.queryByTestId('tv-confetti')).toBeNull()
+    expect(screen.getByTestId('tv-phase')).toHaveTextContent('Stopped')
+    show({ phase: 'starting', race_id: 2 })
+    tick(EXIT_MS + 5)
+    expect(screen.queryByTestId('tv-card')).toBeNull()
+  })
+
+  it('lets the results take the screen at once', () => {
+    render(<TvMode />)
+    push(ev({ type: 'best_lap', address: 0, lap_ms: 6900, previous_ms: null, overall: true }, 1))
+    show({ phase: 'finished' })
+    tick(EXIT_MS + 50)
+    expect(screen.getByTestId('tv-card')).toHaveAttribute('data-kind', 'chequered')
+  })
+
+  it('announces a track record in the strip at the bottom, never over the timing', () => {
     render(<TvMode />)
     push(ev({ type: 'track_record', address: 0, lap_ms: 6800, layout: 'Default', previous_ms: 7000, previous_holder: null }, 1))
-    expect(screen.getByTestId('tv-card')).toHaveAttribute('data-kind', 'track_record')
-    expect(screen.getByTestId('tv-card')).toHaveTextContent('NEW TRACK RECORD')
+    expect(screen.getByTestId('tv-banner')).toHaveAttribute('data-kind', 'track_record')
+    expect(screen.getByTestId('tv-banner')).toHaveTextContent('NEW TRACK RECORD')
+    expect(screen.queryByTestId('tv-card')).toBeNull()
   })
 
-  it('shows the results card with the top 3 and their best laps when the race finishes', () => {
+  it('shows the results card with every car, best laps and gaps when the race finishes', () => {
     render(<TvMode />)
     act(() =>
       useStore.setState({
@@ -153,9 +275,10 @@ describe('TvMode', () => {
     expect(card).toHaveAttribute('data-kind', 'chequered')
     expect(card).toHaveTextContent('CHEQUERED FLAG')
     const results = within(screen.getByTestId('tv-results'))
-    expect(results.getByText('FUL')).toBeInTheDocument()
-    expect(results.getByText('BLU')).toBeInTheDocument()
+    expect(results.getByText('Fulmine')).toBeInTheDocument()
+    expect(results.getByText('Blu')).toBeInTheDocument()
     expect(results.getByText('6.900')).toBeInTheDocument()
+    expect(results.getAllByTestId('tv-result-gap').map((e) => e.textContent)).toEqual(['', '+2.500', '+4.000'])
     expect(screen.getByTestId('tv-wipe')).toBeInTheDocument()
     expect(screen.getByTestId('tv-confetti')).toBeInTheDocument()
 
@@ -238,7 +361,26 @@ describe('TvMode', () => {
     act(() => useStore.setState({ commentary: [line('Fulmine takes the lead')] }))
     tick(2000) // typewriter
     expect(screen.getByTestId('tv-commentary')).toHaveTextContent('Fulmine takes the lead')
+    tick(CAPTION_MS) // it leaves on its own
+    expect(screen.queryByTestId('tv-commentary')).toBeNull()
+    act(() => useStore.setState({ commentary: [line('Verde pits')] }))
+    expect(screen.getByTestId('tv-commentary')).toBeInTheDocument()
+    show({ race_id: 2, phase: 'starting' }) // and never enters the next race
+    expect(screen.queryByTestId('tv-commentary')).toBeNull()
+    act(() => useStore.setState({ commentary: [line('Off they go')] }))
+    expect(screen.getByTestId('tv-commentary')).toBeInTheDocument()
     act(() => useStore.setState({ muted: true }))
     expect(screen.queryByTestId('tv-commentary')).toBeNull()
+  })
+  it('asks for a key press while the browser blocks audio, and unlocks on it', async () => {
+    const resume = vi.fn(async () => undefined)
+    const suspended = vi.spyOn(audioPlayer, 'suspended', 'get').mockReturnValue(true)
+    const unlock = vi.spyOn(audioPlayer, 'unlock').mockImplementation(resume)
+    show({ phase: 'idle' })
+    render(<TvMode />)
+    expect(screen.getByTestId('tv-sound-hint')).toHaveTextContent('Press any key for sound')
+    suspended.mockReturnValue(false)
+    act(() => void fireEvent.keyDown(window, { key: 'Enter' }))
+    expect(unlock).toHaveBeenCalled()
   })
 })

@@ -21,12 +21,18 @@ Background tasks (started by :meth:`RaceController.start`, cancelled by :meth:`s
   settings to the CU, see "controller settings" below.
 * **start watchdog** (per start): if the CU shows no light sequence within
   ``start_fallback_s`` after ``track.start()``, the engine is started with ``start_now()``.
+  Never while the link is down, or while the CU only waits for a second press (light 1).
+* **auto connect** (at launch, ``settings.track.auto_connect``): a few attempts to connect to the
+  saved BLE / serial track.
 
 Every domain event goes, in order, to: persistence (laps / race finished), the WebSocket
 (``event``), and the commentary director.
 
 A physical START on the CU auto-prepares the engine without an event; the poll loop detects
 the IDLE/FINISHED -> STARTING transition and creates the race in the store.
+
+A race gets its row in the store at START. The row is deleted again when the race ends, in
+whatever way, before anybody has completed a lap.
 """
 
 from __future__ import annotations
@@ -102,7 +108,7 @@ from app.race.models import (
     utcnow,
 )
 from app.race.position import estimate_positions, sensor_positions
-from app.race.store import RaceStore
+from app.race.store import Outcome, RaceStore, joined_drivers, stopped_outcome
 from app.track.base import (
     Status,
     Timer,
@@ -124,6 +130,9 @@ START_SECOND_PRESS_S = 2.5
 # to look at its lights.
 RESTART_WAIT_S = 30.0
 RESTART_POLL_S = 0.05
+# START was pressed and the link dropped: give the start up when it stays down this long.
+START_LINK_LIMIT_S = 60.0
+AUTO_CONNECT_ATTEMPTS = 3
 CLOSE_TIMEOUT_S = 5.0
 COMMENTARY_HISTORY = 50
 ARM_TIMEOUT_S = 60  # "assign on next crossing" stays armed this long
@@ -132,9 +141,11 @@ PAIRING_LINGER_S = 10  # a finished pairing stays in RaceState.pairing this long
 CONTROLLER_ADDRESSES = range(6)
 CONTROLLER_FIELDS = ("speed", "brake", "fuel")
 SEEDED_COUNTER = "settings:seeded"
+FIRST_RUN_COUNTER = "settings:first_run"  # 1 from a fresh database until the UI saves settings
 FALLBACK_NOTES = {
     "en": "OpenAI is selected but has no API key: this photo was read by Anthropic.",
     "it": "OpenAI è selezionato ma senza chiave API: questa foto è stata letta da Anthropic.",
+    "de": "OpenAI ist ausgewählt, hat aber keinen API-Schlüssel: Das Foto hat Anthropic gelesen.",
 }
 
 _ACTIVE = (RacePhase.STARTING, RacePhase.RUNNING, RacePhase.PAUSED)
@@ -299,6 +310,10 @@ class RaceController:
         self._tick_interval = tick_interval
         self._sleep = sleep
 
+        try:
+            store.tidy_races()
+        except Exception:
+            log.exception("could not tidy up the race history")
         self.settings = self._load_settings()
         self.connection = ConnectionInfo(
             mode=self.settings.track.mode, address=self.settings.track.address
@@ -361,6 +376,17 @@ class RaceController:
         # Auto pace car (IncidentRules.auto_pace_car): True while the CU pace car out on the
         # track is ours (we deployed it for an incident and will recall it).
         self._pace_owned = False
+        # What we believe about the CU's pace car: a toggle that the CU does not report.
+        self._pace_out = False
+        self._pace_lock = asyncio.Lock()
+        # Our last START press may not have shown up in the CU's lights yet.
+        self._press_pending = False
+        self._auto_task: asyncio.Task[None] | None = None
+        self._last_link: tuple[TrackMode, str | None] | None = None  # last connected track
+        # Who drove the laps of the race in the engine (address -> driver id -> name), and the
+        # names of a finished race: (driver id, name) per car, kept until the next one.
+        self._lap_drivers: dict[int, dict[str, str]] = {}
+        self._final_drivers: dict[int, tuple[str | None, str | None]] | None = None
 
         # Controller settings: what was last written to the CU (per address; a missing entry
         # or a null field = unknown), the addresses being written right now, and the single
@@ -389,6 +415,7 @@ class RaceController:
     # ------------------------------------------------------------------ construction
 
     def _load_settings(self) -> Settings:
+        new_install = not self.store.has_settings()
         settings = self.store.load_settings()
         if self.store.get_counter(SEEDED_COUNTER) == 0:
             # Fresh settings DB: seed the defaults that come from the environment.
@@ -406,9 +433,22 @@ class RaceController:
             settings.track = TrackSettings(
                 mode=self.config.track_mode, address=self.config.track_address
             )
+            if new_install:
+                # A race with a finish: open-ended practice makes a poor first impression.
+                settings.race = RaceConfig(mode=RaceMode.LAPS, target_laps=10)
+                self.store.add_to_counter(FIRST_RUN_COUNTER, 1)
             self.store.save_settings(settings)
             self.store.add_to_counter(SEEDED_COUNTER, 1)
         return settings
+
+    @property
+    def first_run(self) -> bool:
+        """The UI has never saved settings in this (new) database."""
+        return self.store.get_counter(FIRST_RUN_COUNTER) > 0
+
+    def settings_saved_by_ui(self) -> None:
+        if self.first_run:
+            self.store.add_to_counter(FIRST_RUN_COUNTER, -1)
 
     def _default_tts(self) -> TTSClient:
         key = self.config.elevenlabs_api_key
@@ -491,7 +531,8 @@ class RaceController:
     # ------------------------------------------------------------------ lifecycle
 
     async def start(self, autoconnect: bool = True) -> None:
-        """Start the background tasks; auto-connect the simulator if it is configured."""
+        """Start the background tasks; connect the simulator, or the saved track when the user
+        asked for that (in the background: a CU that is off must not hold up the launch)."""
         if self._started:
             return
         self._started = True
@@ -509,9 +550,40 @@ class RaceController:
                 await self.connect("simulator", None, persist=False)
             except ControllerError as exc:
                 log.warning("simulator auto-connect failed: %s", exc.detail)
+        elif autoconnect and self.settings.track.auto_connect:
+            track = self.settings.track
+            if track.mode != "simulator" and track.address:
+                self._auto_task = asyncio.create_task(
+                    self._auto_connect(track.mode, track.address), name="auto-connect"
+                )
+                self._auto_task.add_done_callback(self._task_died)
+
+    async def _auto_connect(self, mode: TrackMode, address: str) -> None:
+        """A few attempts at launch; afterwards the connection shows the last error."""
+        for attempt in range(1, AUTO_CONNECT_ATTEMPTS + 1):
+            last = attempt == AUTO_CONNECT_ATTEMPTS
+            try:
+                await self._connect(mode, address, persist=False, retrying=not last)
+                return
+            except ControllerError as exc:
+                log.warning("auto-connect attempt %d failed: %s", attempt, exc.detail)
+                if last or exc.code == "connect_cancelled":
+                    return
+            await self._sleep(self._backoff[min(attempt - 1, len(self._backoff) - 1)])
+
+    async def _cancel_auto_connect(self) -> None:
+        """The user connects or disconnects: that wins over the attempts at launch."""
+        task, self._auto_task = self._auto_task, None
+        if task is None or task.done():
+            return
+        await self._abort_connecting()
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await task
 
     async def shutdown(self) -> None:
         """Cancel every task, close the track (bounded) and the store. Idempotent."""
+        await self._cancel_auto_connect()
         await self._cancel_watchdog()
         tasks = [t for t in (*self._tasks, self._poll_task, self._apply_task) if t is not None]
         self._apply_task = None
@@ -524,6 +596,8 @@ class RaceController:
                 await task
         await self._close_track()
         self._end_free_run()
+        if self.engine.phase in _ACTIVE:
+            self._close_race()
         self.hub.close_all()
         with contextlib.suppress(Exception):
             self.store.close()
@@ -553,6 +627,7 @@ class RaceController:
         state.layout = self.settings.track.layout
         state.session = self._session_info()
         state.pairing = self._pairing.model_copy() if self._pairing is not None else None
+        state.pace_car_out = self._pace_out
         if self._layout is not None:
             positions = estimate_positions(state, self._layout, state.race_time_ms)
             for car in state.cars:
@@ -614,6 +689,11 @@ class RaceController:
     # ------------------------------------------------------------------ events
 
     async def _process_events(self, events: list[RaceEvent]) -> None:
+        for lap_done in [e for e in events if isinstance(e, LapCompleted)]:
+            self._note_lap_driver(lap_done.address)
+        if any(isinstance(e, RaceFinished) for e in events):
+            # Later assignments and renames are about the next race.
+            self._final_drivers = self._drivers_so_far()
         state = self.race_state()
         for event in events:
             if isinstance(event, IncidentStarted):
@@ -642,6 +722,7 @@ class RaceController:
         if finished:
             self._apply_idle_config()
             self._schedule_apply()  # changes made during the race are written now
+            await self._recall_pace_car(recheck=False)
         await self._sync_auto_pace_car(events)
         self._mark_dirty()
 
@@ -746,11 +827,12 @@ class RaceController:
                 if lap is not None:
                     self.store.add_lap(race_id, lap, self._driver_of(lap.address))
             elif isinstance(event, RaceFinished):
-                self.store.finish_race(race_id, state)
+                self._store_result(state, "stopped" if event.aborted else "finished")
         except Exception:
             log.exception("could not persist %s for race %s", event.type, race_id)
 
     def _new_race_in_store(self, config: RaceConfig) -> None:
+        self._forget_drivers()
         try:
             self.engine.race_id = self.store.create_race(
                 config, self.settings.cars, self.settings.track.layout, self.connection.mode
@@ -758,6 +840,56 @@ class RaceController:
         except Exception:
             log.exception("could not create the race in the store")
             self.engine.race_id = None
+
+    def _store_result(self, state: RaceState, outcome: Outcome) -> None:
+        """Close the row of the race in the engine; a race without any lap is not kept."""
+        race_id = self.engine.race_id
+        if race_id is None:
+            return
+        try:
+            if any(car.laps for car in state.cars):
+                self.store.finish_race(race_id, state, outcome)
+            else:
+                self.engine.race_id = state.race_id = None
+                self.store.delete_race(race_id)
+        except Exception:
+            log.exception("could not close race %s", race_id)
+
+    def _close_race(self) -> None:
+        """Store the race in progress as cut short, without any event. The engine is not
+        touched: the caller resets it."""
+        state = self._result_so_far()
+        self._store_result(state, stopped_outcome(state.config.mode))
+
+    def _result_so_far(self) -> RaceState:
+        """The state of the race in progress, naming who drove (not who is assigned now)."""
+        state = self.race_state()
+        drivers = self._drivers_so_far()
+        for car in state.cars:
+            car.driver_id, car.driver_name = drivers.get(car.address, (None, None))
+        return state
+
+    def delete_race(self, race_id: int) -> list[dict[str, Any]]:
+        """Remove a race from the history with everything that is derived from it."""
+        if race_id == self.engine.race_id and self.engine.phase in _ACTIVE:
+            raise ControllerError(409, "This race is in progress", "busy")
+        try:
+            self.store.delete_race(race_id)
+        except KeyError:
+            raise ControllerError(404, f"Race {race_id} not found", "race_not_found") from None
+        if race_id == self.engine.race_id:
+            self.engine.race_id = None  # still on screen, but no longer in the history
+        self.track_record = self._load_record(self._record_layout)
+        if any(result.race_id == race_id for result in self._event_state.results):
+
+            def unlink(state: EventState) -> None:
+                for result in state.results:
+                    if result.race_id == race_id:
+                        result.race_id = None  # the classification stays part of the event
+
+            self._update_event_state(unlink)
+        self._mark_dirty()
+        return self.store.list_races()
 
     # ------------------------------------------------------------------ polling
 
@@ -800,19 +932,15 @@ class RaceController:
 
     def _close_free_run(self, state: RaceState) -> None:
         """Close the stored row of a free run (there is none before its first lap)."""
-        race_id, self.engine.race_id = self.engine.race_id, None
-        if race_id is None:
-            return
-        try:
-            self.store.finish_race(race_id, state)
-        except Exception:
-            log.exception("could not close free run %s", race_id)
+        self._store_result(state, "finished")
+        self.engine.race_id = None
 
     def _end_free_run(self) -> None:
         """Back to IDLE without a RaceFinished (nobody won anything); laps stay stored."""
         if not self.engine.free_run:
             return
-        self._close_free_run(self.race_state())
+        self._close_race()
+        self.engine.race_id = None
         self.engine.reset()
         self._mark_dirty()
 
@@ -822,10 +950,11 @@ class RaceController:
         if self.engine.free_run:
             before = RacePhase.IDLE  # for everything below, a free run is "no race"
             if isinstance(msg, Status) and 1 <= msg.start <= 6:
-                free_state = self.race_state()  # START on the CU may be about to replace it
+                free_state = self._result_so_far()  # START on the CU may be about to replace it
         started: list[RaceEvent] = []
         if self._wants_free_run(msg):
             self.engine.race_id = None
+            self._forget_drivers()
             started = self.engine.begin_free_run()
         events = started + self.engine.handle(msg)
         if free_state is not None and not self.engine.free_run:
@@ -843,8 +972,8 @@ class RaceController:
                 self._new_race_in_store(self.engine.config)
         elif before is RacePhase.STARTING and after is RacePhase.IDLE:
             log.info("start taken back on the Control Unit before the countdown")
+            self._press_pending = False  # lights that come up now are a new START
             self._abort_start()
-            self._apply_idle_config()
         elif before in (RacePhase.IDLE, RacePhase.FINISHED) and after in _ACTIVE:
             # Physical START on the CU: the engine auto-prepared, record the race.
             log.info("race started from the Control Unit")
@@ -854,6 +983,8 @@ class RaceController:
         changed = bool(events) or after is not before
         if isinstance(msg, Status):
             self._log_start_light(msg, before, after)
+            if msg.start != 0 or (self._last_status is not None and self._last_status.start != 0):
+                self._press_pending = False  # the CU's lights answer for themselves now
             if after is RacePhase.STARTING:
                 if 2 <= msg.start <= 7:
                     self._sequence_seen = True
@@ -900,7 +1031,7 @@ class RaceController:
         self._restarting = True
         log.info("false start: pressing START again to rerun the light sequence")
         try:
-            await track.start()
+            await self._press_start(track)
         except Exception as exc:
             log.warning("restart press after a false start failed: %s", _describe(exc))
             self._restarting = False
@@ -908,7 +1039,8 @@ class RaceController:
         self._watchdog = asyncio.create_task(self._restart_watchdog(track), name="restart-watchdog")
 
     async def _restart_watchdog(self, track: TrackInterface) -> None:
-        """After the restart press: press START once more if the CU only arms (light 1).
+        """After a START press following a false start (by the "restart" rule or by the user):
+        press START once more if the CU only arms (light 1).
 
         The CU may keep showing 8/9 for a while before it arms, so this waits (up to
         ``restart_wait_s``) for light 1 to be shown for ``second_press_s`` and then presses
@@ -927,7 +1059,7 @@ class RaceController:
                 if now - armed_since >= self._second_press_s:
                     log.info("the CU is armed (light 1) after the restart, pressing START again")
                     try:
-                        await track.start()
+                        await self._press_start(track)
                     except Exception as exc:
                         log.warning("second start press failed: %s", _describe(exc))
                     return
@@ -968,6 +1100,13 @@ class RaceController:
     async def connect(
         self, mode: TrackMode, address: str | None, *, persist: bool = True
     ) -> ConnectionInfo:
+        await self._cancel_auto_connect()
+        return await self._connect(mode, address, persist=persist)
+
+    async def _connect(
+        self, mode: TrackMode, address: str | None, *, persist: bool, retrying: bool = False
+    ) -> ConnectionInfo:
+        """``retrying``: a failure is not final, the connection stays "connecting"."""
         address = (address or "").strip() or None
         if mode != "simulator" and address is None:
             raise ControllerError(
@@ -975,19 +1114,18 @@ class RaceController:
             )
         async with self._conn_lock:
             await self._teardown()
-            self._end_free_run()
-            if self.engine.phase in _ACTIVE:
-                # A new link is a new CU timestamp domain: close the race in progress.
-                log.info("closing the race in progress before connecting a new track")
-                await self._process_events(self.engine.stop())
+            self._hold_race()
             self._connect_aborted = False
             self._set_connection(
                 status="connecting", mode=mode, address=address, error=None, error_code=None
             )
             try:
-                track = self._track_factory(mode, address)
-                self._connecting_track = track
+                track = self._connecting_track = self._track_factory(mode, address)
                 await track.connect()
+            except asyncio.CancelledError:
+                with contextlib.suppress(Exception):
+                    await track.close()
+                raise
             except Exception as exc:
                 code = _error_code(exc)
                 detail = _describe(exc)
@@ -998,7 +1136,9 @@ class RaceController:
                         409, "Connection cancelled by disconnect", "connect_cancelled"
                     ) from exc
                 log.warning("connect (%s) failed: %s", mode, detail)
-                self._set_connection(status="error", error=detail, error_code=code)
+                self._set_connection(
+                    status="connecting" if retrying else "error", error=detail, error_code=code
+                )
                 # 409: the CU is held by someone else (e.g. the phone app); 503 otherwise.
                 raise ControllerError(
                     409 if code == "busy" else 503,
@@ -1007,6 +1147,7 @@ class RaceController:
                 ) from exc
             finally:
                 self._connecting_track = None
+            await self._resume_or_end_race(mode, address)
             self._track = track
             self._reconnect_attempt = 0
             self._last_status = None
@@ -1026,17 +1167,48 @@ class RaceController:
             return self.connection
 
     async def disconnect(self) -> ConnectionInfo:
+        await self._cancel_auto_connect()
+        await self._abort_connecting()
+        async with self._conn_lock:
+            await self._teardown()
+            self._hold_race()
+            self._set_connection(status="disconnected", error=None, error_code=None)
+            return self.connection
+
+    async def _abort_connecting(self) -> None:
+        """Abort a handshake in progress (CarreraTrack.close() cancels its connect()): otherwise
+        we would wait for it under the lock (up to ~30 s with retries)."""
         pending = self._connecting_track
         if pending is not None:
-            # Abort a handshake in progress (CarreraTrack.close() cancels its connect()),
-            # otherwise we would wait for it under the lock (up to ~30 s with retries).
             self._connect_aborted = True
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(pending.close(), CLOSE_TIMEOUT_S)
-        async with self._conn_lock:
-            await self._teardown()
-            self._set_connection(status="disconnected", error=None, error_code=None)
-            return self.connection
+
+    def _hold_race(self) -> None:
+        """The user took the track away: a start is given up, a race waits for the same track."""
+        if self.engine.phase is RacePhase.STARTING:
+            log.info("the start is given up: the track was disconnected")
+            self._abort_start()
+        else:
+            self.engine.set_paused(True, "link")
+        self._mark_dirty()
+
+    async def _resume_or_end_race(self, mode: TrackMode, address: str | None) -> None:
+        """A new link is up: go on with a race on hold if it leads to the same Control Unit.
+
+        A simulator is always a new one, with all its cars standing still.
+        """
+        same = mode != "simulator" and self._last_link == (mode, address)
+        self._last_link = (mode, address)
+        if same:
+            self.engine.resync_clock()  # the CU may have been switched off meanwhile
+            self.engine.set_paused(False, "link")
+            return
+        self._pace_out = self._pace_owned = False  # another CU: nothing to recall
+        self._end_free_run()
+        if self.engine.phase in _ACTIVE:
+            log.info("closing the race in progress: another track was connected")
+            await self._process_events(self.engine.stop())
 
     def _poll_died(self, task: asyncio.Task[None]) -> None:
         if task.cancelled():
@@ -1076,72 +1248,115 @@ class RaceController:
 
     # ------------------------------------------------------------------ race commands
 
+    async def _press_start(self, track: TrackInterface) -> None:
+        """Press START on the CU; its lights will tell what came of it."""
+        self._press_pending = True
+        await track.start()
+
     async def start_race(self, config: RaceConfig | None = None) -> RaceState:
         track = self._require_track()
         self._cancel_pairing_for_race()
         self._end_free_run()
-        if self.engine.phase in _ACTIVE:
+        await self._cancel_watchdog()
+        if self.engine.phase in (RacePhase.RUNNING, RacePhase.PAUSED):
             # Close the race in progress before starting a new one.
             await self._process_events(self.engine.stop())
-        # While an event runs, no body = the current session's spec (and always its rules).
-        current = self._current_session()
-        if config is None:
-            config = self._session_config(current[1]) if current else self.settings.race
-        self._apply_session_rules(current[1] if current else None)
-        await self._cancel_watchdog()
-        self._pace_owned = False
-        self.engine.prepare(config)
-        self._new_race_in_store(config)
+        else:
+            await self._recall_pace_car(recheck=False)
+        again = self.engine.rearm()  # after a false start: same race, penalties stay
+        if again:
+            if config is not None and self._current_session() is None:
+                self._change_armed_race(config)
+        else:
+            if self.engine.phase is RacePhase.STARTING:
+                self._abort_start()
+            # While an event runs, no body = the current session's spec (and always its rules).
+            current = self._current_session()
+            if config is None:
+                config = self._session_config(current[1]) if current else self.settings.race
+            self._apply_session_rules(current[1] if current else None)
+            self.engine.prepare(config)
+            self._new_race_in_store(config)
+        race_id = self.engine.race_id
         self._sequence_seen = False
         self._false_start_restarted = False
-        self._restarting = False
+        self._restarting = again  # the CU may show the false start for a while
         self._mark_dirty()
         try:
-            await track.start()
+            await self._press_start(track)
         except Exception as exc:
             log.warning("start command failed: %s", _describe(exc))
-            self._abort_start()
+            if self.engine.phase is RacePhase.STARTING and self.engine.race_id == race_id:
+                self._abort_start()
             raise ControllerError(
                 503, f"Start command failed: {_describe(exc)}", "start_failed"
             ) from exc
-        self._watchdog = asyncio.create_task(self._start_watchdog(track), name="start-watchdog")
+        if self.engine.phase is RacePhase.STARTING and self.engine.race_id == race_id:
+            self._watchdog = (
+                asyncio.create_task(self._restart_watchdog(track), name="restart-watchdog")
+                if again
+                else asyncio.create_task(self._start_watchdog(track), name="start-watchdog")
+            )  # else: stopped or reset while the command was on its way
         return self.race_state()
 
     def _abort_start(self) -> None:
-        """The CU never got the start command: leave STARTING and close the stray race row."""
-        race_id = self.engine.race_id
-        if race_id is not None:
-            try:
-                self.store.finish_race(race_id, self.engine.state)
-            except Exception:
-                log.exception("could not close race %s after a failed start", race_id)
-        self.engine.reset()
+        """Give up a start: back to IDLE, no trace in the history, no event."""
+        self._store_result(self.engine.state, "stopped")  # there is no lap: removes the row
+        self.engine.reset(pressed=self._press_pending)
         self.engine.race_id = None
         self._sequence_seen = False
-        self._mark_dirty()
+        self._restarting = False
+        self._apply_idle_config()
         self._schedule_apply()
 
     async def _start_watchdog(self, track: TrackInterface) -> None:
         # 1) The CU only armed (light 1, lights off): a second START begins the countdown.
         #    Never pressed once a countdown light (2..9) was seen.
+        link = self._link_gen
         press_at = min(self._second_press_s, self._start_fallback_s)
         await asyncio.sleep(press_at)
         armed = self._last_status is not None and self._last_status.start == 1
         if self.engine.phase is RacePhase.STARTING and not self._sequence_seen and armed:
             log.info("the CU is armed (light 1), pressing START a second time")
             try:
-                await track.start()
+                await self._press_start(track)
             except Exception as exc:
                 log.warning("second start press failed: %s", _describe(exc))
-        # 2) Still no countdown: start the race on the host clock.
+        # 2) Still no countdown: start the race on the host clock, but only when a connected CU
+        #    says that its lights are off. After a link loss its first fresh Status decides,
+        #    after another full wait.
         await asyncio.sleep(self._start_fallback_s - press_at)
-        false_start = self._last_status is not None and self._last_status.start in (8, 9)
-        if (
+        down_since: float | None = None
+        told = False
+        while (
             self.engine.phase is RacePhase.STARTING
             and not self._sequence_seen
-            and not false_start
             and not self._restarting  # a false start restart never falls back to the host clock
         ):
+            if self._connected_track() is not track or self._last_status is None:
+                now = time.monotonic()
+                down_since = down_since if down_since is not None else now
+                if now - down_since >= START_LINK_LIMIT_S:
+                    log.warning("no link to the CU for too long: the start is given up")
+                    self._abort_start()
+                    return
+                await asyncio.sleep(RESTART_POLL_S)
+                continue
+            down_since = None
+            if link != self._link_gen:
+                link = self._link_gen
+                await asyncio.sleep(self._start_fallback_s)
+                continue
+            light = self._last_status.start
+            if light in (8, 9):
+                return
+            if light != 0:
+                # The user has to press START on the CU: the UI says so (STARTING, light 1).
+                if not told:
+                    log.warning("the CU is waiting at light %d: press START on it", light)
+                    told = True
+                await asyncio.sleep(RESTART_POLL_S)
+                continue
             log.warning(
                 "no start light sequence seen within %.1fs, starting the race now",
                 self._start_fallback_s,
@@ -1157,16 +1372,22 @@ class RaceController:
 
     async def stop_race(self) -> RaceState:
         await self._cancel_watchdog()
-        events = self.engine.stop()
+        if self.engine.phase is RacePhase.STARTING:
+            self._abort_start()
+        events = self.engine.stop(pressed=self._press_pending)
         if events:
             await self._process_events(events)
+        else:
+            await self._recall_pace_car(recheck=False)
         return self.race_state()
 
     async def reset_race(self) -> RaceState:
         await self._cancel_watchdog()
         await self._recall_pace_car(recheck=False)  # the race is being reset: no redeploy
         self._end_free_run()
-        self.engine.reset()
+        if self.engine.phase in _ACTIVE:
+            self._close_race()  # what was driven so far stays in the history
+        self.engine.reset(pressed=self._press_pending)
         self.engine.race_id = None
         self._sequence_seen = False
         self._restarting = False
@@ -1184,19 +1405,34 @@ class RaceController:
 
     async def toggle_pace_car(self) -> RaceState:
         track = self._require_track()
-        try:
-            await track.toggle_pace_car()
-        except Exception as exc:
-            raise ControllerError(
-                503, f"Pace car command failed: {_describe(exc)}", "pace_car_failed"
-            ) from exc
+        async with self._pace_lock:
+            try:
+                await track.toggle_pace_car()
+            except Exception as exc:
+                raise ControllerError(
+                    503, f"Pace car command failed: {_describe(exc)}", "pace_car_failed"
+                ) from exc
+            self._pace_car_moved(not self._pace_out)
         self._pace_owned = False  # the user took the pace car over: we stop tracking it
-        if self.engine.phase in (RacePhase.RUNNING, RacePhase.PAUSED):
-            events = self.engine.set_paused(self.engine.phase is RacePhase.RUNNING)
-            if events:
-                await self._process_events(events)
-        self._mark_dirty()
         return self.race_state()
+
+    def swap_pace_car(self) -> RaceState:
+        """Somebody pressed the button on the CU: correct our idea of it, send nothing."""
+        self._pace_car_moved(not self._pace_out)
+        self._pace_owned = False
+        return self.race_state()
+
+    def _pace_car_moved(self, out: bool) -> None:
+        self._pace_out = out
+        self.engine.set_paused(out)  # only means something while a race is on
+        self._mark_dirty()
+
+    async def _move_pace_car(self, track: TrackInterface, out: bool) -> None:
+        """Press the CU's pace car button unless the pace car is where it should be."""
+        async with self._pace_lock:
+            if self._pace_out is not out:
+                await track.toggle_pace_car()
+                self._pace_car_moved(out)
 
     # ------------------------------------------------------------------ incidents (marshal)
 
@@ -1251,13 +1487,13 @@ class RaceController:
     async def _sync_auto_pace_car(self, events: list[RaceEvent]) -> None:
         """Deploy the CU pace car for the first open incident and recall it afterwards.
 
-        Toggling the pace car pauses the engine, so "ours is out" is tracked in
-        ``_pace_owned`` (the CU status has no pace-car flag). Failures are logged only.
+        "Ours is out" is tracked in ``_pace_owned``; ``_pace_out`` also covers the user's (the
+        CU status has no pace-car flag). Failures are logged only.
         """
         phase = self.engine.phase
         if self._pace_owned:
             if phase not in (RacePhase.RUNNING, RacePhase.PAUSED) or (
-                phase is RacePhase.PAUSED and not self.engine.has_open_incident()
+                self._pace_out and not self.engine.has_open_incident()
             ):
                 await self._recall_pace_car()
             return
@@ -1280,12 +1516,11 @@ class RaceController:
             return
         self._pace_owned = True  # before the await: a concurrent batch must not deploy twice
         try:
-            await track.toggle_pace_car()
+            await self._move_pace_car(track, True)
         except Exception as exc:
             self._pace_owned = False
             log.warning("auto pace car: deploying failed: %s", _describe(exc))
             return
-        self.engine.set_paused(True)
         log.info("auto pace car deployed for an incident")
         # The state may have moved while the toggle was awaited (the car crossed, the race
         # ended): bring the pace car back at once instead of leaving the race paused.
@@ -1296,22 +1531,20 @@ class RaceController:
             await self._recall_pace_car(recheck=False)
 
     async def _recall_pace_car(self, recheck: bool = True) -> None:
-        """Bring our own pace car back (no-op when it is not ours)."""
-        if not self._pace_owned:
+        """Bring the pace car back, whoever sent it out (no-op when it is in)."""
+        if not self._pace_owned and not self._pace_out:
             return
         self._pace_owned = False
         track = self._connected_track()
         if track is None:
-            log.warning("auto pace car: not connected, it could not be recalled")
+            log.warning("pace car: not connected, it could not be recalled")
             return
         try:
-            await track.toggle_pace_car()
+            await self._move_pace_car(track, False)
         except Exception as exc:
-            log.warning("auto pace car: recalling failed: %s", _describe(exc))
+            log.warning("pace car: recalling failed: %s", _describe(exc))
             return
-        self.engine.set_paused(False)
-        log.info("auto pace car recalled")
-        self._mark_dirty()
+        log.info("pace car recalled")
         # An incident may have opened during the await (the phase was still PAUSED then).
         if (
             recheck
@@ -1519,6 +1752,7 @@ class RaceController:
         """Bring the in-memory caches in line with imported data. Never touches the track."""
         self._drivers_cache = None
         if settings is not None:
+            self.settings_saved_by_ui()
             known = {logo.id for logo in self.store.list_logos()}
             # also stores the settings and refreshes the UI
             self.update_settings(null_unknown_logos(settings, known))
@@ -1561,6 +1795,12 @@ class RaceController:
         if state.armed_until is not None and state.armed_until <= self._wall_clock():
             state.armed_driver_id = None
             state.armed_until = None
+        # A driver sits in one car only; older versions allowed several.
+        seats: dict[int, str] = {}
+        for address, driver_id in sorted(state.assignments.items()):
+            if driver_id not in seats.values():
+                seats[address] = driver_id
+        state.assignments = seats
         return state
 
     @property
@@ -1585,6 +1825,15 @@ class RaceController:
 
     def _spoken_cars(self) -> dict[int, CarConfig]:
         """Cars as the commentator names them: an assigned driver replaces the car's name."""
+        final = self._names_at_the_flag()
+        if final is not None:
+            named = {a: name for a, (_id, name) in final.items() if name is not None}
+            return {
+                car.address: car.model_copy(update={"name": named[car.address], "nickname": None})
+                if car.address in named
+                else car
+                for car in self.settings.cars
+            }
         assignments = self._event_state.assignments
         drivers = self._driver_map() if assignments else {}
         cars: dict[int, CarConfig] = {}
@@ -1596,16 +1845,39 @@ class RaceController:
         return cars
 
     def _fill_drivers(self, state: RaceState) -> None:
-        """Copy the assignments into the cars of a published state."""
-        assignments = self._event_state.assignments
-        if not assignments:
-            return
-        drivers = self._driver_map()
+        """Name the drivers of a published state: who is assigned now, or who drove the race
+        that is finished."""
+        names = self._names_at_the_flag()
+        if names is None:
+            names = {car.address: self._assigned(car.address) for car in state.cars}
         for car in state.cars:
-            driver = drivers.get(assignments.get(car.address, ""))
-            if driver is not None:
-                car.driver_id = driver.id
-                car.driver_name = driver.nickname or driver.name
+            car.driver_id, car.driver_name = names.get(car.address, (None, None))
+
+    def _assigned(self, address: int) -> tuple[str | None, str | None]:
+        driver = self._driver_of(address)
+        return (driver.id, driver.nickname or driver.name) if driver is not None else (None, None)
+
+    def _forget_drivers(self) -> None:
+        self._lap_drivers = {}
+        self._final_drivers = None
+
+    def _note_lap_driver(self, address: int) -> None:
+        names = self._lap_drivers.setdefault(address, {})
+        driver_id, name = self._assigned(address)
+        if driver_id is not None and name is not None:
+            names[driver_id] = name
+
+    def _drivers_so_far(self) -> dict[int, tuple[str | None, str | None]]:
+        """A car belongs to whoever drove its laps, or without any lap to its assigned driver."""
+        return {
+            car.address: joined_drivers(self._lap_drivers[car.address])
+            if car.address in self._lap_drivers
+            else self._assigned(car.address)
+            for car in self.engine.state.cars
+        }
+
+    def _names_at_the_flag(self) -> dict[int, tuple[str | None, str | None]] | None:
+        return self._final_drivers if self.engine.phase is RacePhase.FINISHED else None
 
     def list_drivers(self) -> list[Driver]:
         return self.store.list_drivers()
@@ -1694,7 +1966,8 @@ class RaceController:
         return dict(self._event_state.assignments)
 
     async def set_assignments(self, changes: dict[int, str | None]) -> dict[int, str]:
-        """Manual assignment: a driver id sets, ``None`` clears; other addresses are kept."""
+        """Manual assignment: a driver id sets, ``None`` clears; other addresses are kept, except
+        that a driver leaves the car they sat in before."""
         drivers = self._driver_map()
         for address, driver_id in changes.items():
             if not 0 <= address <= 5:
@@ -1703,9 +1976,15 @@ class RaceController:
                 )
             if driver_id is not None and driver_id not in drivers:
                 raise ControllerError(422, f"Unknown driver {driver_id!r}", "invalid_request")
+        moved = [d for d in changes.values() if d is not None]
+        if len(set(moved)) < len(moved):
+            raise ControllerError(422, "A driver can only sit in one car", "invalid_request")
         events: list[RaceEvent] = []
 
         def apply(state: EventState) -> None:
+            state.assignments = {
+                a: d for a, d in state.assignments.items() if a in changes or d not in moved
+            }
             for address, driver_id in changes.items():
                 if driver_id is None:
                     state.assignments.pop(address, None)

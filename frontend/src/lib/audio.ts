@@ -1,5 +1,6 @@
 import type { CommentaryLine } from './types'
 
+const RESUME_WAIT_MS = 1000
 const VOLUME_KEY = 'carrera.volume'
 
 export function loadVolume(): number {
@@ -42,6 +43,11 @@ export class AudioPlayer {
   /** True while the AudioContext exists but the browser has not allowed audio yet. */
   get suspended(): boolean {
     return this.ctx !== null && this.ctx.state !== 'running'
+  }
+
+  /** True once the browser lets this window play audio. */
+  get ready(): boolean {
+    return this.ctx?.state === 'running'
   }
 
   /** True while a commentary line is being played (sound effects duck under it). */
@@ -118,10 +124,14 @@ export class AudioPlayer {
     }
     el.addEventListener('ended', cleanup)
     el.addEventListener('error', cleanup)
-    void ctx
-      .resume()
-      .catch(() => undefined)
-      .then(() => el.play())
+    // While audio is blocked resume() stays pending until a click: a line that old must not start.
+    const waited = new Promise<void>((done) => setTimeout(done, RESUME_WAIT_MS))
+    void Promise.race([ctx.resume().catch(() => undefined), waited])
+      .then(() => {
+        if (this.current !== cur) return
+        if (ctx.state !== 'running') throw new Error('audio blocked')
+        return el.play()
+      })
       .catch(() => {
         // Autoplay blocked or stream failed: the hint tells the user to click.
         cleanup()

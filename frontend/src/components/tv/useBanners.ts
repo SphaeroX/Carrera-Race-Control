@@ -1,16 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { useFormat, useT } from '../../i18n/useT'
 import { api } from '../../lib/api'
-import { advance, dismiss, emptyQueue, enqueue, nextWake, type Banner, type QueueState } from '../../lib/bannerQueue'
-import {
-  bannerForEvent,
-  chequeredBanner,
-  controlBanner,
-  finalLapBanner,
-  isFinalLap,
-  sessionResultBanner,
-  type BannerContext,
-} from '../../lib/tvBanners'
+import { advance, dismiss, dropKind, emptyQueue, enqueue, nextWake, type Banner, type QueueState } from '../../lib/bannerQueue'
+import { bannerForEvent, chequeredBanner, resumeBanner, sessionResultBanner, type BannerContext } from '../../lib/tvBanners'
 import { photoVersion } from '../../lib/drivers'
 import { useStore } from '../../lib/store'
 import type { CarState } from '../../lib/types'
@@ -20,11 +12,6 @@ export interface BannerView {
   exiting: boolean
 }
 
-/**
- * Turns the live store (domain events and race-state transitions) into queued broadcast banners
- * and tracks which one is on screen. Existing events are marked as seen on mount, so opening
- * the TV window never replays history.
- */
 /** Photo URL of the driver assigned to a car, if that driver has one. */
 function photoFor(car: CarState): string | null {
   if (!car.driver_id) return null
@@ -32,7 +19,19 @@ function photoFor(car: CarState): string | null {
   return d?.has_photo ? api.driverPhotoUrl(d.id, photoVersion(d.id)) : null
 }
 
-export function useBanners(codes: Map<number, string>): BannerView | null {
+/** An overtake that had to wait is only shown while the car still holds the place it won. */
+function isTrue(b: Banner): boolean {
+  const { gained } = b
+  if (!gained) return true
+  return useStore.getState().race.cars.some((c) => c.address === gained.address && c.position === gained.position)
+}
+
+/**
+ * Turns the live store (domain events and race-state transitions) into queued broadcast banners
+ * and tracks which one is on screen. Existing events are marked as seen on mount, so opening
+ * the TV window never replays history.
+ */
+export function useBanners(): BannerView | null {
   const t = useT()
   const f = useFormat()
   const [queue, setQueue] = useState<QueueState>(emptyQueue)
@@ -40,42 +39,41 @@ export function useBanners(codes: Map<number, string>): BannerView | null {
   const [clock, setClock] = useState(0)
   const ctx = useRef<BannerContext | null>(null)
   useEffect(() => {
-    ctx.current = { cars: useStore.getState().race.cars, codes, t, lap: f.lap, photoFor }
+    ctx.current = { cars: useStore.getState().race.cars, t, lap: f.lap, gap: f.gap, photoFor }
   })
 
   useEffect(() => {
     const push = (b: Banner | null) => {
-      if (b) setQueue((q) => enqueue(q, b, performance.now()))
+      if (b) setQueue((q) => enqueue(q, b, performance.now(), isTrue))
     }
     const context = (): BannerContext => ({
       ...(ctx.current as BannerContext),
       cars: useStore.getState().race.cars,
-      numSectors: useStore.getState().race.num_sectors,
     })
     const seen = new WeakSet<object>(useStore.getState().events)
     let prev = useStore.getState().race
-    let finalFor: number | null = null
-    let sessionBannerId: string | null = null
     if (prev.phase === 'finished') push(chequeredBanner(prev, context()))
 
     return useStore.subscribe((s) => {
       for (const e of s.events) {
         if (seen.has(e)) continue
         seen.add(e)
-        push(bannerForEvent(e, context()))
+        // The start lights show a false start in full; only the penalty is left to tell.
+        if (e.type !== 'false_start' || e.action === 'penalty') push(bannerForEvent(e, context()))
         if (e.type === 'session_finished') {
           const sid = e.session_id
           api.event().then((ev) => {
             const result = ev.results.find((r) => r.session_id === sid)
-            if (!result) return
+            const now = useStore.getState().race
+            // The next start may already be under way when the answer arrives.
+            if (!result || now.phase !== 'finished') return
             const c = context()
-            const info = useStore.getState().race.session
+            const info = now.session
             const title = info?.name.trim() || c.t(`ev.kind.${result.kind}`)
-            const banner = sessionResultBanner(result, title, c)
+            const banner = sessionResultBanner(result, title, now, c)
             const at = performance.now()
             // The session card replaces the plain chequered podium of the same race.
-            setQueue((q) => dismiss(q, `chequered:${useStore.getState().race.race_id}`, at))
-            sessionBannerId = banner.id
+            setQueue((q) => dismiss(q, `chequered:${now.race_id}`, at))
             setQueue((q) => enqueue(q, banner, at))
             setClock(at)
           }, () => undefined)
@@ -84,18 +82,16 @@ export function useBanners(codes: Map<number, string>): BannerView | null {
       const race = s.race
       if (race === prev) return
       const c = context()
-      push(controlBanner(prev, race, c.t))
-      if (isFinalLap(race) && finalFor !== race.race_id) {
-        finalFor = race.race_id
-        push(finalLapBanner(race, c.t))
+      push(resumeBanner(prev, race, c.t))
+      const at = performance.now()
+      if (prev.phase === 'running' && race.phase === 'paused') {
+        setQueue((q) => dropKind(q, 'overtake', at))
+        setClock(at)
       }
       if (race.phase === 'finished' && prev.phase !== 'finished') push(chequeredBanner(race, c))
       if (prev.phase === 'finished' && race.phase !== 'finished') {
-        const id = `chequered:${prev.race_id}`
-        const at = performance.now()
-        setQueue((q) => dismiss(q, id, at))
-        if (sessionBannerId) setQueue((q) => dismiss(q, sessionBannerId as string, at))
-        sessionBannerId = null
+        // A new race (or a reset): the results leave, nothing of the old race follows them.
+        setQueue((q) => (q.active ? dismiss({ ...q, queue: [] }, q.active.banner.id, at) : q))
         setClock(at)
       }
       prev = race
@@ -108,7 +104,7 @@ export function useBanners(codes: Map<number, string>): BannerView | null {
     if (wait === null) return
     const id = setTimeout(() => {
       const at = performance.now()
-      setQueue((q) => advance(q, at))
+      setQueue((q) => advance(q, at, isTrue))
       setClock(at)
     }, wait)
     return () => clearTimeout(id)

@@ -1,7 +1,7 @@
-"""Verbalisation helpers (Italian and English): numbers, lap times, gaps, ordinals.
+"""Verbalisation helpers (Italian, English and German): numbers, lap times, gaps, ordinals.
 
 The output is meant to be read by a TTS voice, so everything is spelled out.
-Every public helper takes a `lang` ("it" default, or "en"). Adding a language means
+Every public helper takes a `lang` ("it" default, "en" or "de"). Adding a language means
 adding its private implementation functions and an entry in `_IMPL`.
 """
 
@@ -181,6 +181,90 @@ def _en_say_gap(ms: int) -> str:
     return _en_say_lap_time(ms)
 
 
+# --------------------------------------------------------------------------- German
+
+_DE_UNITS = [
+    "null", "eins", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun", "zehn",
+    "elf", "zwölf", "dreizehn", "vierzehn", "fünfzehn", "sechzehn", "siebzehn",
+    "achtzehn", "neunzehn",
+]  # fmt: skip
+_DE_TENS = {
+    2: "zwanzig", 3: "dreißig", 4: "vierzig", 5: "fünfzig",
+    6: "sechzig", 7: "siebzig", 8: "achtzig", 9: "neunzig",
+}  # fmt: skip
+_DE_ORDINAL_STEMS = {1: "ers", 3: "drit", 7: "sieb", 8: "ach"}
+
+
+def _de_unit(n: int) -> str:
+    """A unit in front of another number word: "ein|undzwanzig", "ein|tausend"."""
+    return "ein" if n == 1 else _DE_UNITS[n]
+
+
+def _de_below_thousand(n: int) -> str:
+    hundreds, rest = divmod(n, 100)
+    head = "" if not hundreds else ("" if hundreds == 1 else _DE_UNITS[hundreds]) + "hundert"
+    if rest == 0 and hundreds:
+        return head
+    if rest < 20:
+        return head + _DE_UNITS[rest]
+    tens, unit = divmod(rest, 10)
+    return head + (f"{_de_unit(unit)}und" if unit else "") + _DE_TENS[tens]
+
+
+def _de_say_number(n: int) -> str:
+    if n < 0:
+        return "minus " + _de_say_number(-n)
+    if n >= 1_000_000:
+        return str(n)
+    if n < 1000:
+        return _de_below_thousand(n)
+    thousands, rest = divmod(n, 1000)
+    head = "" if thousands == 1 else _de_below_thousand(thousands)
+    if head.endswith("eins"):  # hunderteintausend
+        head = head[:-1]
+    return head + "tausend" + (_de_below_thousand(rest) if rest else "")
+
+
+def _de_say_position(n: int) -> str:
+    """Inflected for "den ... Platz" / "auf dem ... Platz": 1 -> "ersten", 2 -> "zweiten"."""
+    if n in _DE_ORDINAL_STEMS:
+        return _DE_ORDINAL_STEMS[n] + "ten"
+    last = n % 100
+    if n > 100 and 0 < last < 20:  # hundertersten
+        return _de_say_number(n - last) + _de_say_position(last)
+    return _de_say_number(n) + ("ten" if 0 < last < 20 else "sten")
+
+
+def _de_say_seconds(seconds: int, cs: int) -> str:
+    if not cs:
+        return "eine Sekunde" if seconds == 1 else f"{_de_say_number(seconds)} Sekunden"
+    digits = f"{cs:02d}".rstrip("0")
+    decimals = " ".join(_DE_UNITS[int(d)] for d in digits)
+    return f"{_de_say_number(seconds)} Komma {decimals} Sekunden"
+
+
+def _de_say_lap_time(ms: int) -> str:
+    total_cs = max(0, round(ms / 10))
+    minutes, rem = divmod(total_cs, 6000)
+    seconds, cs = divmod(rem, 100)
+    if not minutes:
+        return _de_say_seconds(seconds, cs) if seconds else _de_say_gap(ms)
+    head = "eine Minute" if minutes == 1 else f"{_de_say_number(minutes)} Minuten"
+    return head if not seconds and not cs else f"{head} und {_de_say_seconds(seconds, cs)}"
+
+
+def _de_say_gap(ms: int) -> str:
+    """Under a second in tenths or hundredths, otherwise like a lap time."""
+    cs = max(0, round(ms / 10))
+    if cs >= 100:
+        return _de_say_lap_time(ms)
+    if cs <= 1:
+        return "eine Hundertstel"
+    if cs % 10 == 0:
+        return "eine Zehntel" if cs == 10 else f"{_de_say_number(cs // 10)} Zehntel"
+    return f"{_de_say_number(cs)} Hundertstel"
+
+
 _IMPL: dict[str, dict[str, Callable]] = {
     "it": {
         "number": _it_say_number,
@@ -194,6 +278,12 @@ _IMPL: dict[str, dict[str, Callable]] = {
         "lap_time": _en_say_lap_time,
         "gap": _en_say_gap,
     },
+    "de": {
+        "number": _de_say_number,
+        "position": _de_say_position,
+        "lap_time": _de_say_lap_time,
+        "gap": _de_say_gap,
+    },
 }
 
 
@@ -202,12 +292,12 @@ def _impl(lang: str, name: str) -> Callable:
 
 
 def say_number(n: int, lang: str = "it") -> str:
-    """Spell out an integer below one million ("ventuno" / "twenty one")."""
+    """Spell out an integer below one million ("ventuno" / "twenty one" / "einundzwanzig")."""
     return _impl(lang, "number")(n)
 
 
 def say_position(n: int, lang: str = "it") -> str:
-    """Ordinal for a race position: 1 -> "primo" / "first"."""
+    """Ordinal for a race position: 1 -> "primo" / "first" / "ersten" (German: inflected)."""
     return _impl(lang, "position")(n)
 
 
@@ -216,10 +306,11 @@ def say_lap_time(ms: int, lang: str = "it") -> str:
 
     it: 72_340 -> "un minuto e dodici e trentaquattro"; 5_870 -> "cinque secondi e ottantasette"
     en: 72_340 -> "one minute twelve point three four seconds"; 7_300 -> "seven point three seconds"
+    de: 72_340 -> "eine Minute und zwölf Komma drei vier Sekunden"; 5_000 -> "fünf Sekunden"
     """
     return _impl(lang, "lap_time")(ms)
 
 
 def say_gap(ms: int, lang: str = "it") -> str:
-    """Spoken gap between cars (Italian: under a second in hundredths)."""
+    """Spoken gap between cars (Italian, German: under a second in hundredths)."""
     return _impl(lang, "gap")(ms)

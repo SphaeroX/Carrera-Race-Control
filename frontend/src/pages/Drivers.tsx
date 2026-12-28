@@ -1,17 +1,18 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { ControllerFields } from '../components/ControllerFields'
 import { DriverAvatar } from '../components/DriverAvatar'
 import { PhotoCapture } from '../components/PhotoCapture'
 import { WhoDriving } from '../components/WhoDriving'
 import { useT } from '../i18n/useT'
 import { api } from '../lib/api'
-import { bumpPhoto, guardedDriver, MAX_DRIVER_BIO, MAX_DRIVER_NAME, MAX_DRIVER_NICKNAME } from '../lib/drivers'
-import { EMPTY_CONTROLLER, isEmptyController } from '../lib/controller'
+import { bumpPhoto, guardedDriver, MAX_DRIVER_BIO, MAX_DRIVER_NAME, MAX_DRIVER_NICKNAME, normalize } from '../lib/drivers'
+import { EMPTY_CONTROLLER, isEmptyController, sameController } from '../lib/controller'
 import { guarded } from '../lib/errors'
 import { refreshEventData } from '../lib/eventData'
 import type { PreparedPhoto } from '../lib/photo'
 import { useStore } from '../lib/store'
 import type { ControllerSettings, Driver } from '../lib/types'
+import { useUnsavedGuard } from '../lib/useUnsavedGuard'
 
 /** `undefined` = photo untouched, `null` = remove it, else a new photo to upload. */
 type PhotoEdit = PreparedPhoto | null | undefined
@@ -27,6 +28,17 @@ function DriverForm({ driver, onDone }: { driver: Driver | null; onDone: () => v
   const [saving, setSaving] = useState(false)
   const [bust] = useState(() => String(Date.now()))
   const valid = name.trim().length > 0
+  const dirty =
+    name !== (driver?.name ?? '') ||
+    nickname !== (driver?.nickname ?? '') ||
+    bio !== (driver?.bio ?? '') ||
+    photo !== undefined ||
+    !sameController(ctl, driver?.controller ?? null)
+  useUnsavedGuard(dirty && !saving)
+
+  const close = () => {
+    if (!dirty || window.confirm(t('editor.leave_confirm'))) onDone()
+  }
 
   const preview =
     photo === undefined ? (driver?.has_photo ? api.driverPhotoUrl(driver.id, bust) : null) : (photo?.dataUrl ?? null)
@@ -36,11 +48,15 @@ function DriverForm({ driver, onDone }: { driver: Driver | null; onDone: () => v
     if (!valid || saving) return
     setSaving(true)
     const fields = { name: name.trim(), nickname: nickname.trim() || null, bio: bio.trim() }
-    // The handicap profile is saved with PUT only (a new driver does not take one yet).
     const controller = isEmptyController(ctl) ? null : ctl
     let saved = await guardedDriver(() =>
       driver ? api.saveDriver({ ...driver, ...fields, controller }) : api.createDriver(fields),
     )
+    // A new driver takes no handicap profile: it is saved with a PUT right after.
+    if (saved && !driver && controller) {
+      const created = saved
+      saved = (await guardedDriver(() => api.saveDriver({ ...created, controller }))) ?? created
+    }
     if (saved && photo !== undefined) {
       const id = saved.id
       const withPhoto = await guarded(() =>
@@ -72,7 +88,7 @@ function DriverForm({ driver, onDone }: { driver: Driver | null; onDone: () => v
         void save()
       }}
       onKeyDown={(e) => {
-        if (e.key === 'Escape') onDone()
+        if (e.key === 'Escape') close()
       }}
     >
       <label className="flex flex-col gap-1 text-sm text-dim">
@@ -101,14 +117,10 @@ function DriverForm({ driver, onDone }: { driver: Driver | null; onDone: () => v
       </div>
       <div>
         <h4 className="mb-1 text-sm text-dim">{t('ctl.driver_title')}</h4>
-        {driver ? (
-          <div className="rounded-md border border-line p-3">
-            <p className="mb-2 text-xs text-dim">{t('ctl.driver_hint')}</p>
-            <ControllerFields value={ctl} onChange={setCtl} mode="driver" testId="driver-ctl" presets />
-          </div>
-        ) : (
-          <p className="text-xs text-dim">{t('ctl.driver_save_first')}</p>
-        )}
+        <div className="rounded-md border border-line p-3">
+          <p className="mb-2 text-xs text-dim">{t('ctl.driver_hint')}</p>
+          <ControllerFields value={ctl} onChange={setCtl} mode="driver" testId="driver-ctl" presets />
+        </div>
       </div>
       <div className="flex gap-2">
         <button
@@ -118,10 +130,72 @@ function DriverForm({ driver, onDone }: { driver: Driver | null; onDone: () => v
         >
           {t('drivers.save')}
         </button>
-        <button type="button" className="min-h-11 rounded-md border border-line px-5" onClick={onDone}>
+        <button type="button" className="min-h-11 rounded-md border border-line px-5" onClick={close}>
           {t('common.cancel')}
         </button>
       </div>
+    </form>
+  )
+}
+
+/** Name, Enter, next name: the quick way to add a group of players. */
+function QuickAdd() {
+  const t = useT()
+  const [name, setName] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState<{ kind: 'added' | 'exists'; name: string } | null>(null)
+  const field = useRef<HTMLInputElement>(null)
+
+  const add = async () => {
+    const n = name.trim()
+    if (!n || busy) return
+    if (useStore.getState().drivers.some((d) => normalize(d.name) === normalize(n))) {
+      setNote({ kind: 'exists', name: n })
+      return
+    }
+    setBusy(true)
+    const d = await guardedDriver(() => api.createDriver({ name: n }))
+    setBusy(false)
+    if (!d) return
+    useStore.getState().setDrivers([...useStore.getState().drivers, d])
+    setNote({ kind: 'added', name: n })
+    setName('')
+    field.current?.focus()
+  }
+
+  return (
+    <form
+      data-testid="quick-add"
+      className="flex flex-col gap-1"
+      onSubmit={(e) => {
+        e.preventDefault()
+        void add()
+      }}
+    >
+      <div className="flex gap-2">
+        <input
+          ref={field}
+          value={name}
+          maxLength={MAX_DRIVER_NAME}
+          aria-label={t('who.new_name')}
+          placeholder={t('drv.quick_placeholder')}
+          className="min-h-12 min-w-0 flex-1 rounded-md border border-line bg-panel-2 px-3 text-lg"
+          onChange={(e) => {
+            setName(e.target.value)
+            setNote(null)
+          }}
+        />
+        <button
+          type="submit"
+          disabled={!name.trim() || busy}
+          className="min-h-12 rounded-md border border-go bg-go/20 px-4 font-bold uppercase tracking-wide disabled:opacity-40"
+        >
+          {t('drv.quick_add')}
+        </button>
+      </div>
+      <p role="status" className={`min-h-5 text-sm ${note?.kind === 'exists' ? 'text-signal' : 'text-dim'}`}>
+        {note ? t(note.kind === 'exists' ? 'drv.exists' : 'drv.added', { name: note.name }) : t('drv.quick_hint')}
+      </p>
     </form>
   )
 }
@@ -147,9 +221,10 @@ function Roster() {
       <div className="flex items-center gap-2">
         <h2 className="mr-auto text-lg font-black uppercase tracking-widest">{t('drivers.roster')}</h2>
         <button type="button" data-testid="add-driver" className={`${btn} hover:border-go`} onClick={() => setEditing('new')}>
-          + {t('drivers.add')}
+          {t('drv.detailed')}
         </button>
       </div>
+      {editing !== 'new' && <QuickAdd />}
       {editing === 'new' && <DriverForm driver={null} onDone={() => setEditing(null)} />}
       {drivers.length === 0 && editing !== 'new' && <p className="text-dim">{t('drivers.empty')}</p>}
       <ul className="flex flex-col gap-2">
@@ -162,7 +237,7 @@ function Roster() {
             <li
               key={d.id}
               data-testid="roster-row"
-              className="flex items-center gap-3 rounded-lg border border-line bg-panel-2 p-2"
+              className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-panel-2 p-2"
             >
               <DriverAvatar driver={d} size={48} />
               <span className="flex min-w-0 flex-1 flex-col">
@@ -214,11 +289,15 @@ function Roster() {
 
 export function Drivers() {
   const t = useT()
+  // On narrow screens "Who's driving?" comes first, once there is somebody to pick.
+  const seatsFirst = useStore((s) => s.drivers.length > 0)
   return (
     <div data-testid="drivers-page" className="mx-auto grid max-w-[1600px] gap-6 p-4 min-[1200px]:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
       <h1 className="sr-only">{t('drivers.title')}</h1>
       <Roster />
-      <WhoDriving />
+      <div className={`min-w-0 ${seatsFirst ? 'max-[1199px]:order-first' : ''}`}>
+        <WhoDriving />
+      </div>
     </div>
   )
 }

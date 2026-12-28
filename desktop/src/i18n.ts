@@ -112,12 +112,72 @@ const it: Dict = {
   importFailed: 'Impossibile importare il file.',
 }
 
-const dicts: Record<Lang, Dict> = { en, it }
+const de: Dict = {
+  appName: 'Carrera Race Control',
+  menuFile: 'Datei',
+  menuView: 'Ansicht',
+  menuWindow: 'Fenster',
+  menuHelp: 'Hilfe',
+  openTv: 'TV-Fenster öffnen',
+  openTvOn: 'TV-Fenster öffnen auf...',
+  closeTv: 'TV-Fenster schließen',
+  restartBackend: 'Server neu starten',
+  openDataFolder: 'Datenordner öffnen',
+  openLogsFolder: 'Protokollordner öffnen',
+  quit: 'Beenden',
+  reload: 'Neu laden',
+  fullscreen: 'Vollbild ein/aus',
+  devTools: 'Entwicklertools',
+  displayPrimary: 'Hauptbildschirm',
+  displayN: 'Bildschirm',
+  startingTitle: 'Startet...',
+  startingText: 'Der Rennserver wird gestartet.',
+  errorTitle: 'Der Rennserver läuft nicht',
+  errorText: 'Er wurde unerwartet beendet. Neustart läuft automatisch...',
+  failedText: 'Der Rennserver konnte nicht gestartet werden.',
+  noDisplay: 'Diesen Bildschirm gibt es nicht.',
+  config: 'Konfiguration...',
+  importEnv: 'Aus .env-Datei importieren...',
+  configTitle: 'Konfiguration',
+  configIntro:
+    'Hier stellst du alles ein, was der Rennserver beim Start braucht. Leere Felder nutzen den Standardwert. Schlüssel werden verschlüsselt gespeichert, nie wieder angezeigt und nur an den Rennserver übergeben.',
+  configSecretSet: 'Eingerichtet',
+  configSecretUnset: 'Nicht eingerichtet',
+  configReplace: 'Neuen Schlüssel eingeben, um ihn zu ersetzen',
+  configClear: 'Entfernen',
+  configReset: 'Auf Standard zurücksetzen',
+  configDefault: 'Standard',
+  configDefaultNone: 'leer',
+  configDataDir: 'Datenordner',
+  configDataDirHelp: 'Wird von der App verwaltet (Datenbank und Sprachausgabe-Cache).',
+  configOpenFolder: 'Ordner öffnen',
+  configImport: 'Aus .env-Datei importieren...',
+  configSave: 'Speichern und Server neu starten',
+  configCancel: 'Schließen',
+  configRestarting: 'Der Rennserver startet neu...',
+  configRestarted: 'Gespeichert. Der Rennserver läuft wieder.',
+  configRestartFailed: 'Gespeichert, aber der Rennserver läuft noch nicht wieder. Es wird weiter versucht.',
+  configUnavailable: 'Auf diesem System gibt es keinen sicheren Speicher, deshalb können keine Schlüssel gespeichert werden.',
+  configInvalid: 'Einige Werte sind ungültig. Korrigiere die rot markierten Felder.',
+  configWriteFailed: 'Die Konfiguration konnte nicht gespeichert werden.',
+  importTitle: 'Aus .env-Datei importieren',
+  importDone: 'Importierte Variablen: {n}. Schlüssel wurden verschlüsselt gespeichert, die Datei wurde nicht behalten.',
+  importSkipped: 'Übersprungen (ungültig oder von der App verwaltet): {list}',
+  importNone: 'In dieser Datei wurden keine bekannten Variablen gefunden.',
+  importFailed: 'Die Datei konnte nicht importiert werden.',
+}
+
+const dicts: Record<Lang, Dict> = { en, it, de }
 
 let current: Lang = 'en'
 
 export function langFromLocale(locale: string): Lang {
-  return locale.toLowerCase().startsWith('it') ? 'it' : 'en'
+  const lang = locale.toLowerCase().split(/[-_]/)[0]
+  return isLang(lang) ? lang : 'en'
+}
+
+export function isLang(value: unknown): value is Lang {
+  return typeof value === 'string' && Object.hasOwn(dicts, value)
 }
 
 export function setLang(lang: Lang): void {

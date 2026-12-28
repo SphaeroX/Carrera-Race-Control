@@ -1,9 +1,10 @@
 import '@testing-library/jest-dom/vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Leaderboard } from './Leaderboard'
 import { MarshalPanel } from './MarshalPanel'
 import { TrackMap } from './TrackMap'
+import { TvAlerts } from './tv/TvAlerts'
 import { TvTower } from './tv/TvTower'
 import { Dashboard } from '../pages/Dashboard'
 import { api, ApiError } from '../lib/api'
@@ -12,6 +13,7 @@ import { translate } from '../i18n'
 import { bannerForEvent, type BannerContext } from '../lib/tvBanners'
 import { formatElapsed, incidentPlace } from '../lib/incidents'
 import { useStore } from '../lib/store'
+import { useIncidentToasts } from '../lib/useRaceNotices'
 import type { Incident, RaceEvent, TrackLayout } from '../lib/types'
 import { car, raceState } from '../test/fixtures'
 
@@ -111,10 +113,12 @@ describe('Leaderboard incidents', () => {
 
   it('offers "report off" only when reportable, and calls the API', async () => {
     const report = vi.spyOn(api, 'reportIncident').mockResolvedValue(raceState())
-    const cars = [car({ address: 0, name: 'Fulmine' })]
+    const cars = [car({ address: 0, name: 'Fulmine', position: 1 }), car({ address: 1, name: 'Parked' })]
     const { rerender } = render(<Leaderboard {...props} cars={cars} />)
     expect(screen.queryByTestId('report-off')).toBeNull()
     rerender(<Leaderboard {...props} cars={cars} reportable />)
+    // a car that does not take part cannot come off
+    expect(screen.getAllByTestId('report-off')).toHaveLength(1)
     fireEvent.click(screen.getByRole('button', { name: 'Report Fulmine off the track' }))
     await waitFor(() => expect(report).toHaveBeenCalledWith(0))
   })
@@ -183,39 +187,28 @@ describe('TrackMap OFF marker', () => {
 describe('TV banners and tower', () => {
   const ctx: BannerContext = {
     cars: [car({ address: 0, name: 'Fulmine', color: '#e53935' })],
-    codes: new Map([[0, 'FUL']]),
     t: (k, p) => translate('en', k, p),
     lap: (ms) => String(ms),
-    numSectors: 3,
+    gap: (ms) => String(ms),
   }
-  const started = (over: Record<string, unknown> = {}) =>
-    ({
-      type: 'incident_started',
-      at: 'a',
-      race_time_ms: 1,
-      address: 0,
-      source: 'overdue',
-      from_sensor: 2,
-      to_sensor: 3,
-      s: 0.5,
-      count: 1,
-      penalty_ms: 0,
-      ...over,
-    }) as RaceEvent
-
-  it('shows a yellow-flag banner with driver and place', () => {
-    const b = bannerForEvent(started(), ctx)
-    expect(b).toMatchObject({ kind: 'incident', layout: 'lower', title: 'YELLOW FLAG' })
-    expect(b?.subtitle).toBe('Fulmine  sector 2')
-    // no place when the stretch is unknown
-    expect(bannerForEvent(started({ from_sensor: null, to_sensor: null }), ctx)?.subtitle).toBe('Fulmine')
+  it('shows an open incident as a bar with driver and place that stays', () => {
+    useStore.setState({ language: 'en' })
+    const cars = [car({ address: 0, name: 'Fulmine', position: 1, incident: incident() })]
+    const { rerender } = render(<TvAlerts race={raceState({ phase: 'running', num_sectors: 3, cars })} />)
+    expect(screen.getByTestId('tv-alert')).toHaveTextContent('Fulmine IS OFF')
+    expect(screen.getByTestId('tv-alert')).toHaveTextContent('sector 2')
+    // no place without Check Lanes; gone once the car is back
+    rerender(<TvAlerts race={raceState({ phase: 'running', cars })} />)
+    expect(screen.getByTestId('tv-alert')).not.toHaveTextContent('sector')
+    rerender(<TvAlerts race={raceState({ phase: 'running', cars: [car({ address: 0 })] })} />)
+    expect(screen.queryByTestId('tv-alert')).toBeNull()
   })
 
   it('shows a short back-on-track banner', () => {
     const e = { type: 'incident_cleared', at: 'b', race_time_ms: 2, address: 0, by: 'crossing', lost_ms: 9000 } as RaceEvent
     const b = bannerForEvent(e, ctx)
     expect(b).toMatchObject({ kind: 'incident_cleared', title: 'BACK ON TRACK', subtitle: 'Fulmine' })
-    expect(b!.durationMs).toBeLessThan(bannerForEvent(started(), ctx)!.durationMs)
+    expect(bannerForEvent({ ...e, by: 'race_end' } as RaceEvent, ctx)).toBeNull()
   })
 
   it('marks cars with an open incident in the tower', () => {
@@ -240,8 +233,12 @@ describe('Dashboard marshal call and toast', () => {
     vi.restoreAllMocks()
   })
 
-  it('toasts a new incident_started with the place', () => {
-    render(<Dashboard />)
+  it.each([
+    ['away from the dashboard', '#/history', true],
+    ['not where the marshal panel shows it', '#/', false],
+  ])('toasts a new incident_started with the place, %s', (_n, hash, toasted) => {
+    window.location.hash = hash
+    renderHook(() => useIncidentToasts())
     act(() =>
       useStore.getState().applyMessage({
         type: 'event',
@@ -259,9 +256,10 @@ describe('Dashboard marshal call and toast', () => {
         },
       }),
     )
-    expect(useStore.getState().toasts.map((x) => x.message)).toContain(
-      'Fulmine is off the track (sector 2)',
+    expect(useStore.getState().toasts.map((x) => x.message)).toEqual(
+      toasted ? ['Fulmine is off the track (sector 2)'] : [],
     )
+    window.location.hash = '#/'
   })
 
   it('shows the marshal panel as an overlay that does not touch the grid', () => {

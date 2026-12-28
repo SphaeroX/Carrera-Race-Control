@@ -23,10 +23,12 @@ FastAPI's list of problems); `code` is stable and translated by the UI (see "Err
 | POST | `/api/race/stop` | – | `RaceState` |
 | POST | `/api/race/reset` | – | `RaceState` |
 | POST | `/api/race/pace-car` | – | `RaceState` |
+| POST | `/api/race/pace-car/swap` | – | `RaceState` (corrects the app's idea of the pace car, sends nothing) |
 | GET | `/api/settings` | – | `SettingsResponse` |
 | PUT | `/api/settings` | `Settings` | `SettingsResponse` |
 | GET | `/api/races` | – | `{"races": RaceSummary[]}` newest first |
 | GET | `/api/races/{id}` | – | `RaceDetail` |
+| DELETE | `/api/races/{id}` | – | `{"races": RaceSummary[]}` after removing the race and its laps (404 `race_not_found`, 409 `busy` for the race in progress) |
 | GET | `/api/races/{id}/export?format=csv\|json` | – | file download |
 | GET | `/api/commentary/{line_id}/audio` | – | `audio/mpeg` stream (404 if none) |
 | POST | `/api/commentary/mute` | `{"muted": bool}` | `{"muted": bool}` |
@@ -59,10 +61,15 @@ Snapshot = {
 }
 SettingsResponse = Settings & {
   keys: { elevenlabs: boolean, anthropic: boolean, openai: boolean },  // configured or not; never the values
+  first_run: boolean,                   // new database, the UI has never saved settings
+  commentary_language_fixed: boolean,   // COMMENTARY_LANG is set
 }
 RaceSummary = {
   id: number, started_at: string, finished_at: string | null,
-  mode: RaceMode, winner_name: string | null, laps: number, best_lap_ms: number | null,
+  mode: RaceMode, laps: number, best_lap_ms: number | null,
+  winner_name: string | null,           // driver, else the car's nickname or name
+  outcome: "finished" | "stopped" | null,  // null: still open, or from before schema v8
+  track_mode: "simulator" | "ble" | "serial" | null, layout: string | null,
 }
 RaceDetail = Omit<RaceSummary, "laps"> & {   // `laps` is the lap list here, not the count
   config: RaceConfig,
@@ -84,7 +91,7 @@ RaceDetail = Omit<RaceSummary, "laps"> & {   // `laps` is the lap list here, not
 | `pace_car_failed` | 503 | the CU did not accept the pace car command |
 | `settings_invalid` | 422 | `PUT /api/settings`: more than 8 cars, duplicate addresses, name > 40 chars, color not `#RRGGBB` |
 | `layout_invalid` | 422 | `PUT /api/layouts/{name}`: name differs from the URL, points outside 0..1, repeated consecutive points, path length <= 0.5, duplicate sensor numbers, sensors less than 0.01 of the lap apart or from the line |
-| `race_not_found` | 404 | unknown race id (detail / export) |
+| `race_not_found` | 404 | unknown race id (detail / export / delete) |
 | `record_not_found` | 404 | `DELETE /api/records/{layout}` for a layout without a record |
 | `audio_not_found` | 404 | no audio for that commentary line |
 | `layout_not_found` | 404 | unknown layout name (`GET` / `DELETE /api/layouts/{name}`) |
@@ -115,7 +122,7 @@ answered (400 otherwise).
 
 ## Internationalisation
 
-User-facing text exists in English (`en`) and Italian (`it`). The backend never
+User-facing text exists in English (`en`), Italian (`it`) and German (`de`). The backend never
 sends UI strings: it sends codes (`error_code`, event `type`, enums) and the
 frontend translates them with its own dictionaries (`frontend/src/i18n/`).
 `Settings.ui_language` selects the UI language; `Settings.commentary.language`
@@ -125,7 +132,7 @@ writes the commentary lines and reads track photos; a fresh settings database pi
 provider whose key exists, preferring Anthropic. REST `detail` messages are
 English and meant for logs; the UI shows a translated message keyed on HTTP
 status / known codes, falling back to `detail`. Commentary text is produced
-in the selected language by the backend (`templates_en.py`, `templates_it.py`).
+in the selected language by the backend (`templates_en.py`, `templates_it.py`, `templates_de.py`).
 
 ## WebSocket `/ws`
 
@@ -207,7 +214,7 @@ crossing (`total_time_ms`) and the next declared sensor, or a full lap.
 | GET | `/api/layouts/{name}` | – | `TrackLayout` (404 `layout_not_found`) |
 | PUT | `/api/layouts/{name}` | `TrackLayout` (name must match) | `TrackLayout` (422 `settings_invalid` on bad geometry) |
 | DELETE | `/api/layouts/{name}` | – | `{"layouts": TrackLayout[]}` (404 `layout_not_found`) |
-| POST | `/api/layouts/from-photo` | `{"image_base64": str, "media_type": "image/jpeg"\|"image/png"\|"image/webp", "name": str, "language": "en"\|"it"}` | `LayoutDraft` (not saved) |
+| POST | `/api/layouts/from-photo` | `{"image_base64": str, "media_type": "image/jpeg"\|"image/png"\|"image/webp", "name": str, "language": "en"\|"it"\|"de"}` | `LayoutDraft` (not saved) |
 
 `from-photo` sends the image to the selected AI provider (`Settings.commentary.llm_provider`;
 Anthropic with `ANTHROPIC_VISION_MODEL`, or OpenAI with `OPENAI_VISION_MODEL` when its key is
@@ -240,7 +247,7 @@ addresses; `CarState.driver_id` / `driver_name` carry the assignment and every U
 | GET | `/api/drivers/{id}/photo` | – | the image (404 if none) |
 | DELETE | `/api/drivers/{id}/photo` | – | `Driver` |
 | GET | `/api/event/assignments` | – | `{"assignments": {address: driver_id}}` |
-| PUT | `/api/event/assignments` | `{"assignments": {address: driver_id \| null}}` | same; merges (only the given addresses change, `null` clears), emits `driver_assigned` (method `manual`). A crossing assignment also removes that driver from any other car. |
+| PUT | `/api/event/assignments` | `{"assignments": {address: driver_id \| null}}` | same; merges (only the given addresses change, `null` clears), emits `driver_assigned` (method `manual`). A driver sits in one car only: like a crossing assignment, this also removes the given drivers from any other car, so swapping two drivers is one request; the same driver on two addresses is a 422. |
 | POST | `/api/event/assign-next-crossing` | `{"driver_id"}` | `{"armed": true}` — the next car to cross the start/finish line (while no race is running) gets this driver; emits `driver_assigned` (method `crossing`). One armed driver at a time; `DELETE` same path cancels. Times out after 60 s. |
 | POST | `/api/event/transcribe` | `{"audio_base64", "media_type", "language"}` (≤ 2 MB) | `{"text", "name_guess"}` speech-to-text of a spoken name (ElevenLabs STT, or OpenAI if that is the selected provider); errors `llm_unavailable` / `transcription_failed` |
 
@@ -276,8 +283,8 @@ no face recognition.
 
 While an event is active, `POST /api/race/start` without a body uses the current
 `SessionSpec` (mode, laps/duration) and `RaceState.session` is set. When the race
-finishes, the classification (laps desc, then total time **including `penalty_ms`**;
-qualifying: best valid lap asc) is stored as a `SessionResult`, `session_finished` is
+finishes, the classification (races: see "Race flow (rework)" -> Ranking, penalties
+included; practice and qualifying: best valid lap asc) is stored as a `SessionResult`, `session_finished` is
 emitted, and the UI offers "next session". `grid_from` shows that session's
 classification as the starting order (slot cars have no physical grid; it is shown in
 the UI/TV and to the commentator).
@@ -286,9 +293,9 @@ the UI/TV and to the commentator).
 `SessionSpec` to the race config, so a START pressed on the Control Unit also runs it.
 Qualifying sessions run as `timed` (`duration_s`) and are ranked by best valid lap
 (cars without one last); the leaderboard, `race_finished` winner, commentary ("pole")
-and the stored result all use that order. In every kind, `penalty_ms` is part of the
-ranking (laps desc, then `total_time_ms + penalty_ms`), so the live leaderboard, the
-winner and the `SessionResult` agree. A re-run of a session replaces its result.
+and the stored result all use that order. In races, `penalty_ms` is part of the ranking,
+and the final order is frozen in the state, so the leaderboard, the winner and the
+`SessionResult` agree. A re-run of a session replaces its result.
 `grid_from` is display-only and is also given to the commentator ("starts from P2").
 
 False start (`Status.start` 8/9 while starting): the CU itself aborts the sequence,
@@ -376,14 +383,16 @@ incident: its *expected time* is `segment_estimates["a>b"]` for the stretch from
 `last_crossing.sensor` to the next sensor in driving order (with no Check Lanes: the
 same kind of estimate for the whole lap, `segment_estimates["1>1"]`, an EWMA that ignores a
 lap longer than 1.8x the estimate or with a pit stop, so an incident lap does not inflate
-the next threshold). No expected time yet → never flagged. Its *watch anchor* is the latest
+the next threshold). On a stretch the car has not driven yet (first lap) 1.5x the slowest
+estimate of the other cars is used; nobody has one → never flagged. Its *watch anchor* is the latest
 of: its last counted crossing, its pit exit, the last PAUSED→RUNNING resume, the last
 CU resync. A car is **probably off** when `race_now - anchor > overdue_factor × expected`.
 After a marshal clear the car is not watched again until its next counted crossing. A
 counted crossing is one that updates `last_crossing` (not a double trigger ignored by
-`min_lap_ms` / sensor debounce, not an impossible split). If in the same tick *every*
-watched car is overdue and at least two cars are watched (a deliberate halt or a CU
-hiccup), none is flagged; a sole watched car (solo practice) that is overdue is flagged. Nothing is
+`min_lap_ms` / sensor debounce, not an impossible split). With a second unfinished car in the
+race (also one that is in the pit or has an open incident) a late car is only flagged when
+another car crossed a sensor later than `anchor + 1.2 × expected`: after a halt of the whole
+field nobody is flagged. A sole car (solo practice) that is overdue is flagged. Nothing is
 detected while PAUSED or STARTING. `position.py`'s `stale` is a display hint (it may borrow
 other cars' estimates) and can disagree with incidents.
 
@@ -419,8 +428,8 @@ then PAUSED by us), it toggles it back. It also recalls its own pace car when th
 finishes, is stopped or reset. A manual `POST /api/race/pace-car` while ours is out hands
 ownership to the user (we stop tracking it). Ownership resets on prepare/reset. A failed
 toggle is logged, not raised. Known limit: the CU status has no pace-car flag, so pressing
-the pace-car button on the CU itself desyncs this tracking. Not yet verified on the real
-CU.
+the pace-car button on the CU itself desyncs this tracking (`POST /api/race/pace-car/swap`
+corrects it). Not yet verified on the real CU.
 
 **Simulator.** The simulator gets a deslot model (rarely, a car stops 10–25 s at a point in
 a stretch, then continues) and a deterministic method to make a given car deslot, for tests
@@ -449,7 +458,7 @@ pit exit):
   laps_left < laps_to_go`; `pit_by_lap = laps + floor(laps_left)` when `must_pit`.
 
 Mandatory pit stops (`self.config.pits`, filled like `incidents`): in LAPS and TIMED mode
-only, on any race end (finish or Stop), a car with `pit_stops < min_stops` gets
+only, at the regular end (not when Stop aborts the race), a car with `pit_stops < min_stops` gets
 `(min_stops - pit_stops) × missed_penalty_s × 1000` added to `penalty_ms` and a `pit_missed`
 event, before the final order, `race_finished`, the event classification and the history
 results. A stop is a counted `pit_stops` entry (a drive-through counts). Commentary: a
@@ -619,24 +628,47 @@ tap).
   grace stand still. Laps that overlap a pause count, with `valid: false`.
 - **Finishing.** `finishing` is true from the end of the time / the leader's last lap until the
   race closes; `finishing_started` is emitted once. `finishing_ends_ms` is the deadline.
+- **Start.** The race is started on the host clock only when a connected CU reports light 0 and
+  shows no light sequence. While it reports light 1 the phase stays `starting` with
+  `start_light` 1: the UI asks the user to press START on the CU. When the link drops during
+  the start, the first status after the reconnect decides; after 60 s without a link the start
+  is given up (`idle`).
 - **Stop.** Stop before the regular end of a LAPS / TIMED race sets `aborted` (state and
   `race_finished`): no winner without a completed lap, no missed pit stop penalties. Stop while
   finishing is a regular end. Stop / reset during the countdown go back to `idle` and leave no
-  race behind; the rest of that light sequence is ignored.
+  race behind; the rest of that light sequence is ignored. A reset during a race keeps the laps
+  driven so far in the history (`stopped`), without `race_finished` or a session result. No
+  command halts the cars: they can still drive after Stop and after the finish.
+- **Disconnect.** Disconnecting during the start gives it up. During a race it pauses the race
+  (`link`); connecting to the same BLE / serial track resumes it, another track (once it is
+  connected) or the simulator ends it. A failed attempt changes nothing. A link that drops by
+  itself is reconnected without a pause and its laps stay valid.
 - **Ranking.** Practice, free run and qualifying rank by best lap (no `position_change`).
   Races: a running order; cars are compared at the last lap both completed, so a gap is a time
   unless a car is really a lap down. In the final order of a race, a car's time penalties are
   converted into laps at its average lap time, so a penalty also costs places to lapped cars.
 - **False start.** Outside a program the rule is `warn`. `start_aborted` / `jumped_address` are
   set until the next countdown light or start; `POST /api/race/start` restarts from there.
+  The restart keeps the race, its format and the false start penalties.
 - **Drivers.** The names of a finished race stay as they were at the flag until the next start
-  or reset. A driver sits in one car only.
-- **History.** A race without any lap is not kept. `RaceSummary` has `outcome`
-  (`finished` / `stopped`), `track_mode` and `layout`; `DELETE /api/races/{id}` removes a race
-  with its laps (409 `busy` for the race in progress) and returns `{"races": RaceSummary[]}`.
+  or reset. They come from the laps: a car that changed hands shows `"Anna / Ben"` with
+  `driver_id` null, a car without a lap its assigned driver. During the race the state shows
+  who is assigned now. A driver sits in one car only.
+- **History.** A race without any lap is not kept: its row is deleted at the end and `race_id`
+  becomes null. `RaceSummary` has `outcome` (`finished` / `stopped`; practice is always
+  `finished`), `track_mode` and `layout` (store schema v8); `DELETE /api/races/{id}` removes a
+  race with its laps (409 `busy` for the race in progress) and returns
+  `{"races": RaceSummary[]}`. A track record set in it falls back to the best lap left in the
+  history; event results keep their classification with `race_id` null. At launch races without
+  a lap are removed, and races left open by a crash are closed (`stopped`) with results rebuilt
+  from their laps.
 - **Pace car.** `pace_car_out` follows the toggles sent by the app; it is recalled on stop,
-  reset, finish and before a start. `POST /api/race/pace-car/swap` flips only the app's idea of
-  it (somebody pressed the button on the CU) and sends nothing.
+  reset, finish and before a start in the app (nothing is sent for a START on the CU), and
+  forgotten when another track is connected. It may be wrong after the CU was switched off.
+  `POST /api/race/pace-car/swap` flips only the app's idea of it (somebody pressed the button
+  on the CU), pauses or resumes the race accordingly and sends nothing.
 - **Settings.** `ui_language` and `commentary.language` also accept `de`. `track.auto_connect`
-  connects to the saved track at launch. `GET /api/settings` adds `first_run` (nothing was ever
-  saved by the UI) and `commentary_language_fixed` (`COMMENTARY_LANG` is set).
+  connects to the saved BLE / serial track at launch: three attempts in the background, shown as
+  `connecting`, then `error`; connecting or disconnecting by hand cancels them. A new database
+  starts with a race of 10 laps. `GET /api/settings` adds `first_run` (a new database until the
+  first `PUT /api/settings` or settings import) and `commentary_language_fixed` (`COMMENTARY_LANG` is set).

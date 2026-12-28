@@ -86,7 +86,40 @@ const SOUNDS: Record<SfxName, Note[]> = {
     { freq: 783.99, at: 0.45, dur: 0.5, type: 'triangle' },
   ],
   pit: [{ freq: 300, at: 0, dur: 0.06, type: 'sine', peak: 0.12 }],
+  // Two low beeps.
+  fuel_low: [
+    { freq: 330, at: 0, dur: 0.18, type: 'square', peak: 0.16 },
+    { freq: 330, at: 0.26, dur: 0.18, type: 'square', peak: 0.16 },
+  ],
+  // Falling pair (slow down), rising pair (go on).
+  yellow: [
+    { freq: 784, at: 0, dur: 0.26, type: 'triangle', peak: 0.28 },
+    { freq: 523.25, at: 0.24, dur: 0.5, type: 'triangle', peak: 0.28 },
+  ],
+  resume: [
+    { freq: 523.25, at: 0, dur: 0.2, type: 'triangle', peak: 0.28 },
+    { freq: 784, at: 0.18, dur: 0.45, type: 'triangle', peak: 0.28 },
+  ],
+  // Buzzer: two detuned saws beat against each other.
+  false_start: [
+    { freq: 110, at: 0, dur: 0.8, type: 'sawtooth', peak: 0.22 },
+    { freq: 116, at: 0, dur: 0.8, type: 'sawtooth', peak: 0.22 },
+  ],
+  // Bell strokes with an inharmonic overtone.
+  final_lap: [0, 0.32, 0.64].flatMap((at) => [
+    { freq: 1174.7, at, dur: 0.7, type: 'sine' as const, peak: 0.24 },
+    { freq: 3242, at, dur: 0.25, type: 'sine' as const, peak: 0.07 },
+  ]),
+  time_warning: [
+    { freq: 988, at: 0, dur: 0.1, type: 'square', peak: 0.13 },
+    { freq: 988, at: 0.16, dur: 0.1, type: 'square', peak: 0.13 },
+    { freq: 988, at: 0.32, dur: 0.22, type: 'square', peak: 0.13 },
+  ],
 }
+
+/** An incident that also brings out the pace car asks for the same sound twice. */
+const YELLOW_REPEAT_MS = 1500
+let lastYellow = -Infinity
 
 function masterGain(ctx: AudioContext): GainNode {
   if (!master || masterCtx !== ctx) {
@@ -103,6 +136,11 @@ export function playSfx(name: SfxName): void {
   const ctx = audioPlayer.context()
   // Skip while the browser still blocks audio: queued sounds would otherwise burst out later.
   if (!ctx || ctx.state !== 'running') return
+  if (name === 'yellow') {
+    const now = performance.now()
+    if (now - lastYellow < YELLOW_REPEAT_MS) return
+    lastYellow = now
+  }
   const out = masterGain(ctx)
   out.gain.value = prefs.volume * (audioPlayer.speaking ? DUCK : 1)
   const t0 = ctx.currentTime

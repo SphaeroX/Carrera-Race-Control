@@ -25,9 +25,9 @@ nsis:
   perMachine: false
   allowToChangeInstallationDirectory: true
   allowElevation: true
-  # English and Italian installer pages, picked from the Windows language.
+  # English, Italian and German installer pages, picked from the Windows language.
   multiLanguageInstaller: true
-  installerLanguages: [en_US, it_IT]
+  installerLanguages: [en_US, it_IT, de_DE]
   displayLanguageSelector: false
   createDesktopShortcut: always
   createStartMenuShortcut: true

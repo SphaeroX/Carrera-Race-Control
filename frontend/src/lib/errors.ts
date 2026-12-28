@@ -33,8 +33,9 @@ export function apiErrorMessage(err: unknown, t: TFunction): string {
 
 /** Translated, actionable text for a connection error code, falling back to `error`. */
 export function connectionErrorMessage(c: ConnectionInfo, t: TFunction): string | null {
-  if (c.error_code) return t(`connError.${c.error_code}`)
-  return c.error
+  const key = c.error_code && `connError.${c.error_code}`
+  if (key && key in dictionaries.en) return t(key as TKey)
+  return c.error ?? (c.error_code ? t('connError.unknown') : null)
 }
 
 export function notifyError(err: unknown): void {

@@ -49,7 +49,7 @@ class AppConfig(BaseSettings):
 
     track_mode: TrackMode = "simulator"
     track_address: str | None = None
-    commentary_lang: Literal["en", "it"] = "it"  # default for a fresh settings DB
+    commentary_lang: Literal["en", "it", "de"] = "it"  # default for a fresh settings DB
 
     data_dir: Path = BACKEND_DIR / "data"  # SQLite file + TTS cache
     sim_cars: int = Field(default=4, ge=1, le=6)
@@ -105,6 +105,11 @@ class AppConfig(BaseSettings):
     def track_mode_explicit(self) -> bool:
         """True when TRACK_MODE was set in the environment / .env (not the default)."""
         return "track_mode" in self.model_fields_set
+
+    @property
+    def commentary_lang_explicit(self) -> bool:
+        """True when COMMENTARY_LANG was set in the environment / .env (not the default)."""
+        return "commentary_lang" in self.model_fields_set
 
     def has_elevenlabs_key(self) -> bool:
         return bool(self.elevenlabs_api_key and self.elevenlabs_api_key.get_secret_value())

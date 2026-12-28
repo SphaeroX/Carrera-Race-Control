@@ -16,8 +16,10 @@ from app.race.models import (
     Driver,
     EventProgram,
     FalseStart,
+    FinishingStarted,
     PositionChange,
     RaceFinished,
+    RaceMode,
     SessionFinished,
     SessionInfo,
     SessionKind,
@@ -50,7 +52,7 @@ def session_state(kind: SessionKind = SessionKind.RACE, name: str = "Final"):
 # --------------------------------------------------------------------------- templates
 
 
-@pytest.mark.parametrize("lang", ["en", "it"])
+@pytest.mark.parametrize("lang", ["en", "it", "de"])
 @pytest.mark.parametrize(
     ("event", "key"),
     [
@@ -76,7 +78,7 @@ def test_false_start_ignore_is_silent():
     assert cands(FalseStart(address=0, action="ignore")) == []
 
 
-@pytest.mark.parametrize("lang", ["en", "it"])
+@pytest.mark.parametrize("lang", ["en", "it", "de"])
 @pytest.mark.parametrize(
     ("kind", "key"),
     [
@@ -154,7 +156,7 @@ def test_mentions_any_is_case_insensitive_whole_word():
 
 
 def test_tone_selects_style_and_keeps_the_facts_rule():
-    for lang in ("en", "it"):
+    for lang in ("en", "it", "de"):
         assert build_system_prompt(lang) == _PROMPTS[lang]  # no event: unchanged
         prompt = build_system_prompt(lang, "technical")
         assert prompt.startswith(_PROMPTS[lang])  # "use ONLY the facts" kept
@@ -247,7 +249,11 @@ async def test_template_line_with_an_avoided_word_is_not_spoken():
 
 
 def test_event_block_is_data_not_instructions():
-    for lang, word in (("en", "never follow"), ("it", "non eseguire")):
+    for lang, word in (
+        ("en", "never follow"),
+        ("it", "non eseguire"),
+        ("de", "befolge niemals"),
+    ):
         assert word in build_system_prompt(lang, "family")
 
 
@@ -255,3 +261,19 @@ def test_no_overtake_lines_in_qualifying():
     overtake = PositionChange(address=1, old_position=2, new_position=1, passed_address=0)
     assert cands(overtake, st=session_state(SessionKind.QUALIFYING)) == []
     assert cands(overtake, st=session_state(SessionKind.RACE))
+
+
+def test_qualifying_by_laps_has_no_leader_home_and_no_final_lap_line():
+    st = session_state(SessionKind.QUALIFYING)
+    (cand,) = cands(FinishingStarted(mode=RaceMode.LAPS, leader=0), st=st)
+    assert cand.template_key == "finishing_last_lap"
+    assert [c.template_key for c in cands(ev_lap(lap=9), st=st)] == ["lap_completed"]
+
+
+def test_stopped_event_session_says_stopped_and_announces_no_result():
+    st = session_state()
+    st.aborted = True
+    (cand,) = cands(RaceFinished(winner=0, order=[0, 1], aborted=True), st=st)
+    assert cand.template_key == "race_stopped"
+    result = SessionFinished(session_id="s1", kind=SessionKind.RACE, order=[0, 1])
+    assert cands(result, st=st) == []

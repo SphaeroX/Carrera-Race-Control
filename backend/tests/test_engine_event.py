@@ -62,9 +62,10 @@ def test_ignore_emits_nothing():
     assert countdown_with_jump(engine, FalseStartRule(action="ignore")) == []
 
 
-def test_no_session_rules_emit_nothing():
+def test_no_session_rules_mean_warn():
     engine, _ = make()
-    assert countdown_with_jump(engine, None) == []
+    [event] = countdown_with_jump(engine, None)
+    assert (event.address, event.action, event.penalty_ms) == (1, "warn", 0)
 
 
 def test_false_start_is_reported_once_per_abort_not_per_frame():

@@ -4,7 +4,7 @@
  * anything except `electron`.
  */
 
-export type Lang = 'en' | 'it'
+export type Lang = 'en' | 'it' | 'de'
 
 export interface Bounds {
   x: number

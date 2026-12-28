@@ -130,6 +130,7 @@ describe('TrackMap', () => {
     })
     render(<TrackMap />)
     await screen.findByTestId('track-map')
+    await waitFor(() => expect(rafCb).not.toBeNull())
     frame(0)
     // Display rectangle 2x1 has perimeter 6: s = 0.5 is the corner (2, 1), s = 0.25 is (1.5, 0).
     const m = /translate\(([-\d.e]+) ([-\d.e]+)\)/.exec(screen.getByTestId('car-dot').getAttribute('transform') ?? '')

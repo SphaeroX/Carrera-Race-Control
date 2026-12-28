@@ -341,6 +341,7 @@ export const en = {
 
   'language.en': 'English',
   'language.it': 'Italiano',
+  'language.de': 'Deutsch',
 
   'verbosity.low': 'Low',
   'verbosity.normal': 'Normal',

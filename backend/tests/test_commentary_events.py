@@ -4,16 +4,18 @@ from string import Formatter
 
 import pytest
 
-from app.commentary import templates_en, templates_it
+from app.commentary import templates_it
 from app.commentary.events import LANGUAGES, TemplateBook, candidates
 from app.race.models import (
     BestLap,
     CommentaryPriority,
+    FinishingStarted,
     Idle,
     LowFuel,
     PitEntry,
     PitExit,
     RaceFinished,
+    RaceMode,
     TrackRecord,
     Verbosity,
 )
@@ -33,9 +35,10 @@ def cands(event, verbosity=Verbosity.NORMAL, lang="it", st=None, book=None):
     return candidates(event, st or state(), CARS, verbosity, lang, book or TemplateBook())
 
 
-def test_both_languages_cover_same_keys_with_3_to_5_variants():
-    assert set(templates_it.TEMPLATES) == set(templates_en.TEMPLATES)
-    for module in (templates_it, templates_en):
+def test_all_languages_cover_same_keys_with_3_to_5_variants():
+    assert set(LANGUAGES) == {"it", "en", "de"}
+    for module in LANGUAGES.values():
+        assert set(module.TEMPLATES) == set(templates_it.TEMPLATES)
         for key, variants in module.TEMPLATES.items():
             assert 3 <= len(variants) <= 5, (module.__name__, key)
 
@@ -59,7 +62,7 @@ def test_placeholders_are_known_fields():
                 assert used <= known
 
 
-@pytest.mark.parametrize("lang", ["it", "en"])
+@pytest.mark.parametrize("lang", ["it", "en", "de"])
 def test_priorities(lang):
     assert cands(ev_started(), lang=lang)[0].priority == P.HIGH
     assert cands(ev_finished(), lang=lang)[0].priority == P.HIGH
@@ -83,9 +86,11 @@ def test_text_uses_nickname_and_language():
     en = cands(event, lang="en")[0].text
     assert "Fulmine" in it and "sette secondi e trentaquattro" in it
     assert "Fulmine" in en and "seven point three four seconds" in en
+    de = cands(event, lang="de")[0].text
+    assert "Fulmine" in de and "sieben Komma drei vier Sekunden" in de
 
 
-@pytest.mark.parametrize("lang", ["it", "en"])
+@pytest.mark.parametrize("lang", ["it", "en", "de"])
 def test_overtake_names_cars_and_leaves_no_placeholders(lang):
     for seed in range(30):
         text = cands(ev_overtake(), lang=lang, book=TemplateBook(random.Random(seed)))[0].text
@@ -105,9 +110,69 @@ def test_race_finished_without_second_has_clean_text():
         assert "Fulmine" in text and "{" not in text and "  " not in text
 
 
+@pytest.mark.parametrize("lang", ["it", "en", "de"])
+def test_end_of_practice_and_free_run_names_the_fastest_not_a_winner(lang):
+    practice = state(mode=RaceMode.PRACTICE)
+    free_run = state()
+    free_run.free_run = True
+    for st in (practice, free_run):
+        (c,) = cands(ev_finished(), lang=lang, st=st)
+        assert c.template_key == "practice_finished" and "Fulmine" in c.text
+        assert c.facts == {"event": "practice_finished", "fastest": "Fulmine"}
+    assert cands(RaceFinished(winner=None, order=[0]), lang=lang, st=practice) == []
+
+
+@pytest.mark.parametrize("lang", ["it", "en", "de"])
+def test_stopped_race_has_no_winner_and_names_the_leader_only_when_there_is_one(lang):
+    st = state()
+    st.aborted = True
+    texts = set()
+    for seed in range(30):
+        book = TemplateBook(random.Random(seed))
+        stopped = RaceFinished(winner=0, order=[0, 1], aborted=True)
+        (c,) = cands(stopped, lang=lang, st=st, book=book)
+        assert c.template_key == "race_stopped" and c.priority == P.HIGH
+        assert c.facts["leader"] == "Fulmine" and "winner" not in c.facts
+        texts.add(c.text)
+        nobody = RaceFinished(winner=None, order=[0, 1], aborted=True)
+        (c,) = cands(nobody, lang=lang, st=st, book=book)
+        assert "Fulmine" not in c.text and "{" not in c.text and "leader" not in c.facts
+    assert any("Fulmine" in t for t in texts)
+
+
+@pytest.mark.parametrize("lang", ["it", "en", "de"])
+def test_finishing_started_is_one_high_line_by_mode(lang):
+    timed = FinishingStarted(mode=RaceMode.TIMED, leader=0)
+    (c,) = cands(timed, Verbosity.LOW, lang, state(mode=RaceMode.TIMED))
+    assert c.template_key == "finishing_time_up" and c.priority == P.HIGH
+    assert "Fulmine" not in c.text  # still racing: nobody is announced yet
+    laps = FinishingStarted(mode=RaceMode.LAPS, leader=0)
+    (c,) = cands(laps, lang=lang)
+    assert c.template_key == "finishing_leader_home" and "{" not in c.text
+    assert c.facts["leader_has_finished"] == "Fulmine"
+    for _ in range(10):
+        (c,) = cands(FinishingStarted(mode=RaceMode.LAPS), lang=lang)
+        assert "{" not in c.text and "  " not in c.text
+
+
+def test_routine_laps_are_silent_once_the_race_is_finishing():
+    st = state()
+    assert cands(ev_lap(lap=10), Verbosity.HIGH, st=st)
+    st.finishing = True
+    assert cands(ev_lap(lap=10), Verbosity.HIGH, st=st) == []
+    assert cands(ev_lap(address=1, lap=10, position=2), Verbosity.HIGH, st=st) == []
+
+
+def test_practice_ranks_by_best_lap_so_nobody_leads_or_overtakes():
+    st = state(mode=RaceMode.PRACTICE)
+    assert cands(ev_overtake(), st=st) == []
+    (c,) = cands(ev_lap(lap=3), st=st)
+    assert c.template_key == "lap_completed"
+
+
 def test_no_immediate_repeat_per_event_type():
     book = TemplateBook(random.Random(0))
-    for lang in ("it", "en"):
+    for lang in LANGUAGES:
         texts = [cands(ev_started(), lang=lang, book=book)[0].text for _ in range(60)]
         assert all(a != b for a, b in zip(texts, texts[1:], strict=False))
         assert len(set(texts)) >= 3
@@ -151,7 +216,7 @@ def test_invalid_lap_is_silent():
     assert cands(ev_lap().model_copy(update={"valid": False}), Verbosity.HIGH) == []
 
 
-@pytest.mark.parametrize("lang", ["it", "en"])
+@pytest.mark.parametrize("lang", ["it", "en", "de"])
 def test_track_record_beaten_names_car_time_and_previous(lang):
     ev = TrackRecord(
         race_time_ms=1, address=0, lap_ms=5230, layout="x", previous_ms=6100, previous_holder="Blu"
@@ -163,7 +228,7 @@ def test_track_record_beaten_names_car_time_and_previous(lang):
     assert c.facts["previous_ms"] == 6100 and c.facts["layout"] == "x"
 
 
-@pytest.mark.parametrize("lang", ["it", "en"])
+@pytest.mark.parametrize("lang", ["it", "en", "de"])
 def test_track_record_without_previous_is_normal_and_clean(lang):
     ev = TrackRecord(race_time_ms=1, address=1, lap_ms=5230, layout="x")
     for _ in range(10):
@@ -204,13 +269,13 @@ def _sector(address=0, overall=False, personal=False, sector=2):
     )
 
 
-@pytest.mark.parametrize("lang", ["it", "en"])
+@pytest.mark.parametrize("lang", ["it", "en", "de"])
 def test_overall_best_sector_is_normal_priority_and_names_driver_and_sector(lang):
     result = cands(_sector(overall=True), lang=lang, st=_sector_state())
     assert len(result) == 1
     c = result[0]
     assert c.priority == P.NORMAL and c.template_key == "sector_best"
-    assert "Fulmine" in c.text and ("due" if lang == "it" else "two") in c.text
+    assert "Fulmine" in c.text and {"it": "due", "en": "two", "de": "zwei"}[lang] in c.text
     assert c.facts["overall"] is True and c.facts["sector"] == 2
     assert "{" not in c.text
 
@@ -220,7 +285,7 @@ def test_sector_without_best_is_silent_and_needs_sectors():
     assert cands(_sector(overall=True), st=state()) == []  # num_sectors == 1
 
 
-@pytest.mark.parametrize("lang", ["it", "en"])
+@pytest.mark.parametrize("lang", ["it", "en", "de"])
 def test_low_verbosity_drops_sectors(lang):
     assert cands(_sector(overall=True), Verbosity.LOW, lang, _sector_state()) == []
 
@@ -275,7 +340,7 @@ def _strategy_state(must_pit=True):
     return st
 
 
-@pytest.mark.parametrize("lang", ["it", "en"])
+@pytest.mark.parametrize("lang", ["it", "en", "de"])
 def test_pit_missed_line_is_normal_priority_with_facts(lang):
     from app.race.models import PitMissed
 
@@ -286,7 +351,7 @@ def test_pit_missed_line_is_normal_priority_with_facts(lang):
     assert cand.facts["stops"] == 0 and cand.facts["penalty_ms"] == 30_000
 
 
-@pytest.mark.parametrize("lang", ["it", "en"])
+@pytest.mark.parametrize("lang", ["it", "en", "de"])
 def test_strategy_line_once_per_car_per_race(lang):
     told: set[int] = set()
     st = _strategy_state()

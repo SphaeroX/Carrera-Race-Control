@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useT } from '../i18n/useT'
+import { liveCars } from '../lib/liveCars'
 import { seriesFromCars } from '../lib/series'
 import type { RaceState } from '../lib/types'
 import { BestLapsPanel } from './BestLaps'
@@ -35,7 +36,7 @@ export function ChartPanel({ race, className = '' }: { race: RaceState; classNam
             aria-selected={view === v}
             aria-controls="chart-tabpanel"
             data-testid={`chart-tab-${v}`}
-            className={`rounded-md border px-2 py-0.5 text-xs font-bold uppercase tracking-widest ${
+            className={`rounded-md border px-2 py-0.5 font-bold ${
               view === v ? 'border-amber text-ink' : 'border-transparent text-dim hover:border-line'
             }`}
             onClick={() => setTab(v)}
@@ -50,7 +51,9 @@ export function ChartPanel({ race, className = '' }: { race: RaceState; classNam
         role="tabpanel"
         aria-labelledby={`chart-tab-${view}`}
       >
-        {view === 'times' && <LazyLapChart series={seriesFromCars(race.cars, race.config.max_lap_ms)} height="100%" />}
+        {view === 'times' && (
+          <LazyLapChart series={seriesFromCars(liveCars(race).shown, race.config.max_lap_ms)} height="100%" endLabels />
+        )}
         {view === 'best' && <BestLapsPanel />}
         {view === 'strategy' && <FuelStrategyPanel cars={race.cars} minStops={race.config.pits.min_stops} />}
         {view === 'chart' && <LazyFuelChart cars={race.cars} height="100%" />}

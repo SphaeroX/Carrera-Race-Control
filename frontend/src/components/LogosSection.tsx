@@ -61,12 +61,12 @@ function LogoRow({ logo }: { logo: Logo }) {
   }
 
   return (
-    <li className="flex flex-wrap items-center gap-3" data-testid="logo-row">
+    <li className="flex flex-wrap items-center gap-2" data-testid="logo-row">
       <span className="flex h-12 w-16 shrink-0 items-center justify-center rounded-md border border-line bg-panel-2">
         <CarLogo logoId={logo.id} size={40} />
       </span>
       <input
-        className="min-w-0 flex-1 rounded-md border border-line bg-panel-2 px-3 py-2"
+        className="min-w-40 flex-1 rounded-md border border-line bg-panel-2 px-3 py-2"
         value={name}
         maxLength={MAX_LOGO_NAME}
         aria-label={t('logos.rename', { name: logo.name })}
@@ -194,7 +194,7 @@ export function LogosSection() {
           ))}
         </ul>
       )}
-      <p className="mt-3 text-sm text-dim">{t('logos.hint')}</p>
+      <p className="mt-3 text-sm text-dim">{t('gar.logos_hint')}</p>
     </section>
   )
 }

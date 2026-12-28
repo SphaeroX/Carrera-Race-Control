@@ -16,7 +16,7 @@ from typing import Any, Protocol, runtime_checkable
 
 log = logging.getLogger(__name__)
 
-# Flash v2.5: ElevenLabs' lowest-latency multilingual model (supports Italian and English).
+# Flash v2.5: ElevenLabs' lowest-latency multilingual model (Italian, English, German, ...).
 # Id confirmed in the installed SDK: elevenlabs/types/text_to_speech_generation_request.py
 # (Literal["eleven_flash_v2_5"]) and elevenlabs/types/tts_conversational_model.py.
 DEFAULT_MODEL_ID = "eleven_flash_v2_5"

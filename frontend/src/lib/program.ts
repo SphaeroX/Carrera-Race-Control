@@ -102,8 +102,42 @@ export function removeSession(sessions: SessionSpec[], index: number): SessionSp
   return cleanGrid(sessions.filter((_, i) => i !== index))
 }
 
+/** Append a session; a race takes its starting order from the last qualifying before it. */
 export function addSession(sessions: SessionSpec[], kind: SessionKind): SessionSpec[] {
-  return [...sessions, newSession(kind, sessions)]
+  const next = newSession(kind, sessions)
+  if (kind === 'race') next.grid_from = sessions.filter((s) => s.kind === 'qualifying').at(-1)?.id ?? null
+  return [...sessions, next]
+}
+
+export type TemplateId = 'quick' | 'quali_race' | 'evening'
+
+/** Ready-made programs: [session kind, laps for a race / seconds otherwise]. */
+export const TEMPLATES: Record<TemplateId, [SessionKind, number][]> = {
+  quick: [['race', 10]],
+  quali_race: [
+    ['qualifying', 180],
+    ['race', 10],
+  ],
+  evening: [
+    ['practice', 300],
+    ['qualifying', 180],
+    ['race', 15],
+  ],
+}
+
+/** A program from a template; the name gets a number when it is already used. */
+export function programFromTemplate(id: TemplateId, name: string, existing: EventProgram[]): EventProgram {
+  const names = new Set(existing.map((p) => p.name))
+  let unique = name
+  for (let n = 2; names.has(unique); n++) unique = `${name} ${n}`
+  let sessions: SessionSpec[] = []
+  for (const [kind, size] of TEMPLATES[id]) {
+    sessions = addSession(sessions, kind)
+    const last = sessions[sessions.length - 1]
+    if (kind === 'race') last.target_laps = size
+    else last.duration_s = size
+  }
+  return { ...newProgram(unique, existing.map((p) => p.id)), sessions }
 }
 
 /** Earlier sessions a session may take its grid from. */

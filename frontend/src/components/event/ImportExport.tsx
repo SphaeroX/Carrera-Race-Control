@@ -3,11 +3,12 @@ import { useT } from '../../i18n/useT'
 import { api, ApiError } from '../../lib/api'
 import { downloadJson, EXPORT_SECTIONS, MAX_IMPORT_BYTES, exportFilename, parseBundle } from '../../lib/bundle'
 import { apiErrorMessage } from '../../lib/errors'
+import { refreshEventData } from '../../lib/eventData'
+import { useEventUi } from '../../lib/eventStore'
+import { useStore } from '../../lib/store'
 import type { ExportBundle, ExportSection, ImportReport } from '../../lib/types'
 
 type Mode = 'merge' | 'replace'
-
-const box = 'rounded-lg border border-line bg-panel p-4'
 
 /** Export chosen sections to a .json file; import with a mandatory dry-run report first. */
 export function ImportExport() {
@@ -100,6 +101,13 @@ export function ImportExport() {
     try {
       setDone(await api.importBundle(bundle, mode, false))
       setDry(null)
+      // Show what came in: settings (cars, language…), roster and programs.
+      void refreshEventData()
+      useEventUi.getState().refresh().catch(() => undefined)
+      api.getSettings().then(
+        (s) => useStore.getState().setSettings(s),
+        () => undefined,
+      )
     } catch (e) {
       fail(e)
     }
@@ -108,8 +116,7 @@ export function ImportExport() {
 
   const report = done ?? dry
   return (
-    <section className={box} aria-label={t('ev.io_title')} data-testid="import-export">
-      <h3 className="mb-1 text-sm font-bold uppercase tracking-widest text-dim">{t('ev.io_title')}</h3>
+    <section aria-label={t('ev.io_title')} data-testid="import-export">
       <p className="mb-3 text-sm text-dim">{t('ev.io_hint')}</p>
 
       <fieldset className="mb-3">

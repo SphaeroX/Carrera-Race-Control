@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useT } from '../../i18n/useT'
 import { api } from '../../lib/api'
 import { guarded } from '../../lib/errors'
 import { activeProgram, useEventUi } from '../../lib/eventStore'
+import { Modal } from '../Modal'
 import { Classification } from './Classification'
 import { sessionTitle } from './ProgramEditor'
 
@@ -14,15 +15,6 @@ export function SessionResultModal() {
   const programs = useEventUi((s) => s.programs)
   const [busy, setBusy] = useState(false)
   const close = () => useEventUi.getState().showFinished(null)
-
-  useEffect(() => {
-    if (!finished) return
-    const on = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') useEventUi.getState().showFinished(null)
-    }
-    window.addEventListener('keydown', on)
-    return () => window.removeEventListener('keydown', on)
-  }, [finished])
 
   if (!finished) return null
   const program = activeProgram(event, programs)
@@ -42,8 +34,7 @@ export function SessionResultModal() {
   }
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4" data-testid="session-result">
-      <div role="dialog" aria-modal="true" aria-label={t('ev.result_title', { name: title })} className="w-full max-w-2xl rounded-xl border border-amber bg-panel p-5 shadow-2xl">
+    <Modal label={t('ev.result_title', { name: title })} onClose={close} width="max-w-2xl" testId="session-result">
         <h2 className="mb-1 text-2xl font-black uppercase tracking-widest">{t('ev.result_title', { name: title })}</h2>
         <p className="mb-3 text-sm text-dim">
           {finished.kind === 'qualifying' ? t('ev.result_qualifying') : t('ev.result_final')}
@@ -64,7 +55,6 @@ export function SessionResultModal() {
             {hasNext ? t('ev.next_session') : t('ev.finish_event')}
           </button>
         </div>
-      </div>
-    </div>
+    </Modal>
   )
 }

@@ -11,9 +11,15 @@
       error: ['Il server di gara non è attivo', 'Si è fermato in modo imprevisto. Riavvio automatico...'],
       failed: ['Impossibile avviare il server di gara', 'Controlla la cartella dei log (menu File).'],
     },
+    de: {
+      starting: ['Startet...', 'Der Rennserver wird gestartet.'],
+      error: ['Der Rennserver läuft nicht', 'Er wurde unerwartet beendet. Neustart läuft automatisch...'],
+      failed: ['Der Rennserver konnte nicht gestartet werden', 'Schau in den Protokollordner (Menü Datei).'],
+    },
   } as const
   const q = new URLSearchParams(location.search)
-  const lang = q.get('lang') === 'it' ? 'it' : 'en'
+  const wanted = q.get('lang')
+  const lang = wanted === 'it' || wanted === 'de' ? wanted : 'en'
   const state = (q.get('state') as 'starting' | 'error' | 'failed') ?? 'starting'
   const [title, text] = dict[lang][state] ?? dict[lang].starting
   document.documentElement.lang = lang

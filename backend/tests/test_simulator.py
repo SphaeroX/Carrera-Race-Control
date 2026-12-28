@@ -71,10 +71,26 @@ def test_cu_needs_two_start_presses_and_ignores_presses_while_counting():
     assert cu.status().start == 1 and not cu.started
     assert cu.advance(10_000) == []
     cu.start(10_000.0)  # second press: countdown 2..6, 7, 0
-    lights = [m.start for _, m in cu.advance(20_000) if isinstance(m, Status)]
+    lights = [m.start for _, m in cu.advance(12_000) if isinstance(m, Status)]
+    cu.start(12_000.0)  # ignored while counting
+    lights += [m.start for _, m in cu.advance(20_000) if isinstance(m, Status)]
     assert lights == [2, 3, 4, 5, 6, 7, 0]
-    cu.start(20_000.0)  # ignored
-    assert cu.light == 0
+
+
+def test_start_during_a_race_halts_the_cars_and_arms_a_new_countdown():
+    cu = SimulatedCU(2, random.Random(1), 0, True, True, 0, [0.5])
+    cu.start(0.0)
+    cu.start(0.0)
+    assert any(isinstance(m, Timer) for _, m in cu.advance(60_000))
+    assert any(car.fuel < 15 for car in cu.cars)
+    cu.start(60_000.0)
+    assert cu.status().start == 1
+    assert cu.advance(90_000) == []  # nobody moves
+    assert all(car.fuel == 15 and not car.in_pit for car in cu.cars)
+    cu.start(90_000.0)
+    msgs = [m for _, m in cu.advance(110_000)]
+    assert [m.start for m in msgs if isinstance(m, Status)] == [2, 3, 4, 5, 6, 7, 0]
+    assert {m.address for m in msgs if isinstance(m, Timer)} == {0, 1}
 
 
 def test_cars_stand_still_without_start():

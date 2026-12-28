@@ -9,6 +9,7 @@ import type { Pt } from '../lib/geometry'
 import type { PreparedPhoto } from '../lib/photo'
 import { saveSettings } from '../lib/settingsSave'
 import { useStore } from '../lib/store'
+import { useUnsavedGuard } from '../lib/useUnsavedGuard'
 import {
   addSensor,
   checkpoint,
@@ -101,24 +102,7 @@ function LayoutEditor({ name }: { name: string }) {
   const doc = hist?.present ?? null
   const dirty = hist !== null && saved !== null && hist.present !== saved
 
-  // Warn before leaving with unsaved work: tab close, reload and in-app links.
-  useEffect(() => {
-    if (!dirty) return
-    const onUnload = (e: BeforeUnloadEvent) => e.preventDefault()
-    const onClick = (e: MouseEvent) => {
-      const a = (e.target as Element | null)?.closest?.('a[href^="#/"]')
-      if (a && !window.confirm(t('editor.leave_confirm'))) {
-        e.preventDefault()
-        e.stopPropagation()
-      }
-    }
-    window.addEventListener('beforeunload', onUnload)
-    document.addEventListener('click', onClick, true)
-    return () => {
-      window.removeEventListener('beforeunload', onUnload)
-      document.removeEventListener('click', onClick, true)
-    }
-  }, [dirty, t])
+  useUnsavedGuard(dirty)
 
   const edit = useCallback((fn: (d: EditorDoc) => EditorDoc, opts: { push: boolean } = { push: true }) => {
     setHist((h) => (h ? (opts.push ? commit(h, fn(h.present)) : replace(h, fn(h.present))) : h))

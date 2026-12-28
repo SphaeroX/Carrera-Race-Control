@@ -26,7 +26,7 @@ function saveBindings(mutate: (current: Record<string, string>) => Record<string
   )
 }
 
-/** Settings section: rebind (press to record), disable, reset to default, conflict warnings. */
+/** Settings, keyboard shortcuts: rebind (press to record), disable, reset to default, conflict warnings. */
 export function ShortcutsSection() {
   const t = useT()
   const overrides = useStore((s) => s.settings?.shortcuts)
@@ -69,13 +69,11 @@ export function ShortcutsSection() {
 
   return (
     <section
-      className="rounded-lg border border-line bg-panel p-4"
       aria-label={t('shortcuts.title')}
       data-testid="shortcuts-section"
       {...(recording ? { 'data-shortcut-recording': '' } : {})}
     >
       <div className="mb-1 flex items-center gap-3">
-        <h3 className="text-sm font-bold uppercase tracking-widest text-dim">{t('shortcuts.title')}</h3>
         <button
           type="button"
           className={`${btn} ml-auto`}

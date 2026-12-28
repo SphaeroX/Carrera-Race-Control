@@ -48,13 +48,4 @@ describe('CarsSection controller settings', () => {
     await act(() => vi.advanceTimersByTimeAsync(700))
     expect(srv.puts[1].cars[0].controller).toEqual({ speed: null, brake: null, fuel: null })
   })
-
-  it('opens the pairing wizard for a car', () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ logos: [] }), { status: 200 })))
-    render(<Connected />)
-    fireEvent.click(screen.getAllByTestId('car-pair')[1])
-    expect(screen.getByRole('dialog', { name: 'Pair a car' })).toBeInTheDocument()
-    expect((screen.getByTestId('pair-existing') as HTMLSelectElement).value).toBe('1')
-    expect((screen.getByTestId('pair-target') as HTMLSelectElement).value).toBe('1')
-  })
 })

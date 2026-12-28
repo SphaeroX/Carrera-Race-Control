@@ -30,18 +30,26 @@ export function settingsResponse(over: Partial<SettingsResponse> = {}): Settings
   }
 }
 
-/** Fake backend for PUT /api/settings: records bodies and echoes them back (with keys). */
+/**
+ * Fake backend for /api/settings: GET answers the current settings, PUT records the body and
+ * echoes it back (with keys). `edit` changes the settings behind the page's back (another device).
+ */
 export function fakeSettingsServer(initial: SettingsResponse, delayMs = 0) {
   const puts: Settings[] = []
   let server = initial
-  const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (!url.endsWith('/api/settings')) return new Response('{}', { status: 404 })
+    if ((init?.method ?? 'GET') === 'GET') return new Response(JSON.stringify(server), { status: 200 })
     const body = JSON.parse(String(init?.body)) as Settings
     puts.push(body)
     if (delayMs) await new Promise((r) => setTimeout(r, delayMs))
     server = { ...body, keys: initial.keys }
     return new Response(JSON.stringify(server), { status: 200 })
   })
-  return { puts, fetchMock, current: () => server }
+  const edit = (patch: Partial<SettingsResponse>) => {
+    server = { ...server, ...patch }
+  }
+  return { puts, fetchMock, current: () => server, edit }
 }
 
 export function car(over: Partial<CarState> & { address: number }): CarState {

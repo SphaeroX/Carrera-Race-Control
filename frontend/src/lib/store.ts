@@ -99,6 +99,9 @@ export interface AppState extends LiveState {
   setRaceOverride: (patch: Partial<RaceConfig>) => void
   /** The `?` shortcut help overlay. */
   helpOpen: boolean
+  /** The result of the race that just finished is on screen (see useRaceNotices). */
+  resultOpen: boolean
+  setResultOpen: (open: boolean) => void
   setHelpOpen: (open: boolean) => void
   drivers: Driver[]
   setDrivers: (d: Driver[]) => void
@@ -213,6 +216,8 @@ export const useStore = create<AppState>((set, get) => ({
   freeOverride: null,
   setRaceOverride: (patch) => set((s) => ({ raceOverride: { ...s.raceOverride, ...patch } })),
   helpOpen: false,
+  resultOpen: false,
+  setResultOpen: (resultOpen) => set({ resultOpen }),
   setHelpOpen: (helpOpen) => set({ helpOpen }),
   setWs: (ws) => set({ ws }),
   applyMessage: (m) => set((s) => reduceMessage(s, m)),

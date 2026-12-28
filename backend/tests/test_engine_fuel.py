@@ -271,37 +271,81 @@ def test_penalty_is_per_missing_stop():
     lap(engine, clock, 0, 0, 15)
     in_pit(engine, clock, 0, {0: 15})
     out_of_pit(engine, clock, {0: 15})
-    events = engine.stop()
+    events = [e for n in range(1, 6) for e in cross(engine, 0, 1000 + n * LAP)]
     missed = of_type(events, PitMissed)
     assert len(missed) == 1
     assert missed[0].stops == 1 and missed[0].required == 3 and missed[0].penalty_ms == 20_000
 
 
-def test_penalty_on_stop_in_laps_and_timed_but_not_practice():
-    for mode, expected in ((RaceMode.LAPS, 1), (RaceMode.TIMED, 1), (RaceMode.PRACTICE, 0)):
+def test_no_pit_penalty_when_the_race_is_stopped_early():
+    for mode in RaceMode:
         config = RaceConfig(mode=mode, pits=PitRules(min_stops=1, missed_penalty_s=30))
         engine, clock = start_race(config)
         lap(engine, clock, 0, 0, 15)
+        lap(engine, clock, 0, 1, 15)
         events = engine.stop()
-        assert len(of_type(events, PitMissed)) == expected, mode
-        assert car(engine).penalty_ms == expected * 30_000
+        assert of_type(events, PitMissed) == [], mode
+        assert car(engine).penalty_ms == 0
+        [finished] = of_type(events, RaceFinished)
+        assert finished.aborted == engine.state.aborted == (mode is not RaceMode.PRACTICE)
+        assert finished.winner == 0
+
+
+def test_pit_penalty_when_stopped_during_the_run_to_the_flag():
+    config = RaceConfig(
+        mode=RaceMode.LAPS, target_laps=2, pits=PitRules(min_stops=1, missed_penalty_s=30)
+    )
+    engine, clock = start_race(config)
+    for n in range(3):
+        cross(engine, 0, 1000 + n * LAP)
+        if n < 2:
+            cross(engine, 1, 1500 + n * LAP)
+    assert engine.state.finishing
+    events = engine.stop()  # "finish now": a regular end
+    assert [m.address for m in of_type(events, PitMissed)] == [0, 1]
+    assert not of_type(events, RaceFinished)[0].aborted and not engine.state.aborted
+
+
+def test_skipping_the_stop_costs_places_to_a_lapped_car():
+    config = RaceConfig(
+        mode=RaceMode.LAPS, target_laps=10, pits=PitRules(min_stops=1, missed_penalty_s=30)
+    )
+    engine, clock = start_race(config)
+    cross(engine, 0, 1000)
+    cross(engine, 1, 1100)
+    in_pit(engine, clock, 1, {1: 15})
+    out_of_pit(engine, clock, {1: 15})
+    for n in range(1, 10):
+        cross(engine, 0, 1000 + n * 6000)
+        cross(engine, 1, 9100 + n * 6000 - 6000)  # 8 s later after the stop: a lap down
+    events = cross(engine, 0, 61_000)
+    assert [c.address for c in engine.state.cars][:2] == [0, 1]
+    events = cross(engine, 1, 63_100)
+    [finished] = of_type(events, RaceFinished)
+    assert finished.order == [1, 0] and finished.winner == 1  # 30 s are 5 laps of car 0
+    state = engine.state
+    assert [c.address for c in state.cars][:2] == [1, 0]
+    assert [c.position for c in state.cars][:2] == [1, 2]
+    assert car(engine, 0).penalty_ms == 30_000
 
 
 def test_no_penalty_when_min_stops_is_zero_or_the_stop_was_made():
-    engine, clock = start_race(RaceConfig(mode=RaceMode.LAPS, target_laps=3))
+    engine, clock = start_race(RaceConfig(mode=RaceMode.LAPS, target_laps=1))
     lap(engine, clock, 0, 0, 15)
-    assert of_type(engine.stop(), PitMissed) == []
-    config = RaceConfig(mode=RaceMode.LAPS, pits=PitRules(min_stops=1))
+    assert of_type(cross(engine, 0, 1000 + LAP), PitMissed) == []
+    config = RaceConfig(mode=RaceMode.LAPS, target_laps=1, pits=PitRules(min_stops=1))
     engine, clock = start_race(config)
     lap(engine, clock, 0, 0, 15)
     in_pit(engine, clock, 0, {0: 15})
-    assert of_type(engine.stop(), PitMissed) == []
+    events = cross(engine, 0, 1000 + LAP)
+    assert of_type(events, RaceFinished) and of_type(events, PitMissed) == []
 
 
 def test_pit_rules_come_from_the_config_given_to_prepare():
     """A session override reaches the engine through the config of ``prepare``."""
     engine, clock = make(RaceConfig(mode=RaceMode.LAPS))
-    go(engine, RaceConfig(mode=RaceMode.LAPS, pits=PitRules(min_stops=2, missed_penalty_s=5)))
+    pits = PitRules(min_stops=2, missed_penalty_s=5)
+    go(engine, RaceConfig(mode=RaceMode.LAPS, target_laps=1, pits=pits))
     lap(engine, clock, 0, 0, 15)
-    missed = of_type(engine.stop(), PitMissed)
+    missed = of_type(cross(engine, 0, 1000 + LAP), PitMissed)
     assert missed[0].penalty_ms == 10_000

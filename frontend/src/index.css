@@ -44,6 +44,31 @@
 [data-layout=ultrawide] .dash-comm { grid-column: 3; grid-row: 3; }
 [data-layout=ultrawide] .dash-log { grid-column: 4; grid-row: 2 / 4; }
 
+[data-layout=ultrawide] :is(.dash-wide, .dash-lights) { grid-column: 1 / 3; grid-row: 2 / 4; }
+
+/*
+ * Leaderboard: one grid whose rows are subgrids, so the columns are as wide as their widest cell
+ * and line up. With `fill` the rows share the height of the panel and the text grows with them.
+ */
+.lb { container-type: inline-size; }
+.lb-grid { display: grid; align-content: start; font-size: 1.25rem; grid-template-rows: auto; grid-auto-rows: minmax(2.75rem, auto); }
+.lb-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
+.lb-fill { container-type: size; }
+.lb-fill .lb-grid {
+  height: 100%;
+  grid-auto-rows: minmax(2.1rem, 6.75rem);
+  font-size: clamp(1.125rem, min(calc((100cqh - 2rem) / var(--rows) * 0.42), var(--by-width)), 2.5rem);
+}
+
+/* Chequered flag: the run to the flag and the finish. */
+.chequered {
+  background: repeating-conic-gradient(#e8ecef 0 25%, #14181d 0 50%) 0 0 / 1rem 1rem;
+}
+
+/* The START button and what replaces it, then pace car and stop (above the 44 px of touch layouts). */
+html button.primary-action:not(#a) { min-height: 4rem; }
+html button.big-action:not(#a) { min-height: 3.5rem; }
+
 html, body, #root { height: 100%; }
 body {
   margin: 0;
@@ -53,7 +78,23 @@ body {
   background-image: repeating-linear-gradient(135deg, rgba(255,255,255,0.015) 0 2px, transparent 2px 14px);
 }
 .num { font-variant-numeric: tabular-nums; font-family: var(--font-mono); letter-spacing: -0.02em; }
-input, select, button { font: inherit; }
+/* In the base layer, so that the size and weight utilities still win on buttons. */
+@layer base {
+  input, select, button { font: inherit; }
+  :is(a, button, input, select, summary, [tabindex="0"]):focus-visible {
+    outline: 2px solid var(--color-amber);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
 
 /* One-shot highlight when a new track record is set. */
 @keyframes record-flash {

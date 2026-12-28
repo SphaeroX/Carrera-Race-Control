@@ -1,12 +1,10 @@
-import { useState, type ReactNode } from 'react'
 import { useT } from '../i18n/useT'
 import { useStore } from '../lib/store'
 import type { IncidentRules, PitRules } from '../lib/types'
+import { NumField } from './NumField'
 
 // Editors for the race rules (incidents and mandatory pit stops), shared by the Settings page
 // (settings.race) and the event ProgramEditor (per-session override or inherit).
-
-const input = 'rounded-md border border-line bg-panel-2 px-3 py-2'
 
 export const DEFAULT_INCIDENT_RULES: IncidentRules = {
   detect: true,
@@ -15,73 +13,6 @@ export const DEFAULT_INCIDENT_RULES: IncidentRules = {
   penalty_s: 0,
 }
 export const DEFAULT_PIT_RULES: PitRules = { min_stops: 0, missed_penalty_s: 30 }
-
-function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
-  return (
-    <label className="flex flex-col gap-1 text-xs uppercase tracking-widest text-dim">
-      {label}
-      {children}
-      {hint && <span className="text-[0.8rem] normal-case tracking-normal text-dim">{hint}</span>}
-    </label>
-  )
-}
-
-/**
- * A number input that lets the user type freely (e.g. "1." on the way to "1.8"): valid values in
- * range are committed at once, the field snaps into range on blur.
- */
-function NumField({
-  label,
-  hint,
-  value,
-  min,
-  max,
-  step = 1,
-  integer = true,
-  testId,
-  onChange,
-}: {
-  label: string
-  hint?: string
-  value: number
-  min: number
-  max: number
-  step?: number
-  integer?: boolean
-  testId: string
-  onChange: (n: number) => void
-}) {
-  const [text, setText] = useState<string | null>(null)
-  const parse = (v: string) => {
-    const n = Number(v.replace(',', '.'))
-    return v.trim() === '' || Number.isNaN(n) ? null : integer ? Math.floor(n) : n
-  }
-  return (
-    <Field label={label} hint={hint}>
-      <input
-        className={input}
-        type="number"
-        data-testid={testId}
-        min={min}
-        max={max}
-        step={step}
-        value={text ?? String(value)}
-        onChange={(e) => {
-          setText(e.target.value)
-          const n = parse(e.target.value)
-          if (n !== null && n >= min && n <= max) onChange(n)
-        }}
-        onBlur={() => {
-          if (text === null) return
-          const n = parse(text)
-          const clamped = Math.min(max, Math.max(min, n ?? value))
-          setText(null)
-          onChange(clamped)
-        }}
-      />
-    </Field>
-  )
-}
 
 export function IncidentRulesFields({
   value,
@@ -97,6 +28,7 @@ export function IncidentRulesFields({
       <label className="flex items-center gap-3 sm:col-span-2">
         <input
           type="checkbox"
+          className="h-5 w-5 shrink-0 accent-go"
           data-testid="rules-detect"
           checked={value.detect}
           onChange={(e) => onChange({ ...value, detect: e.target.checked })}
@@ -126,6 +58,7 @@ export function IncidentRulesFields({
         <label className="flex items-center gap-3">
           <input
             type="checkbox"
+            className="h-5 w-5 shrink-0 accent-go"
             data-testid="rules-auto-pace"
             checked={value.auto_pace_car}
             onChange={(e) => onChange({ ...value, auto_pace_car: e.target.checked })}
@@ -187,6 +120,7 @@ export function SessionRules<T extends IncidentRules | PitRules>({
       <label className="flex items-center gap-3 text-sm font-bold uppercase tracking-wide">
         <input
           type="checkbox"
+          className="h-5 w-5 shrink-0 accent-go"
           data-testid={`override-${kind}`}
           checked={overriding}
           onChange={(e) => onChange(e.target.checked ? { ...(inherited ?? fallback) } : null)}

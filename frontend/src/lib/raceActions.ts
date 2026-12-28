@@ -1,15 +1,25 @@
 import { api } from './api'
 import { guarded } from './errors'
 import { saveSettings } from './settingsSave'
-import { useStore } from './store'
+import { tNow, useStore } from './store'
 import type { RaceConfig, RaceMode, RaceState } from './types'
 
 // Race-control logic shared by the dashboard buttons (RaceControls) and the keyboard shortcuts.
 
 /** 'free' is not a race mode: it is the `free_timing` setting, no START needed. */
 export type RaceChoice = RaceMode | 'free'
-export const RACE_CHOICES: RaceChoice[] = ['free', 'practice', 'laps', 'timed']
+const RACE_CHOICES: RaceChoice[] = ['free', 'laps', 'timed']
+export const LAP_PRESETS = [5, 10, 20, 30]
+export const MINUTE_PRESETS = [3, 5, 10, 15]
+export const MAX_LAPS = 999
+export const MIN_DURATION_S = 10 // backend limit
 const DURATION_STEP_S = 30
+
+/** The choices on offer. Practice with a start only while it is the stored mode (old settings). */
+export function raceChoices(s: Pick<Selection, 'settings' | 'raceOverride'>): RaceChoice[] {
+  const mode = s.raceOverride.mode ?? s.settings?.race.mode
+  return mode === 'practice' && !s.settings?.free_timing ? [...RACE_CHOICES, 'practice'] : RACE_CHOICES
+}
 
 /** A race is on. A free run (timing without START) is not one: it locks nothing. */
 export function isRaceActive(race: RaceState): boolean {
@@ -52,9 +62,38 @@ export function startRace(): Promise<RaceState> {
   return api.startRace(effectiveRaceConfig(s.race, s.settings?.race, s.raceOverride))
 }
 
+/** A finished free run, or practice without a start: there is no race to repeat. */
+export function wasFreeRun(s: Pick<Selection, 'race' | 'settings'>): boolean {
+  if (s.race.session) return false
+  return s.race.free_run || (s.race.config.mode === 'practice' && !!s.settings?.free_timing)
+}
+
+/** The same race again; after a free run: clear the times, timing goes on by itself. */
+export function rematch(): Promise<RaceState> {
+  const s = useStore.getState()
+  if (s.race.session) return api.startRace()
+  return wasFreeRun(s) ? api.resetRace() : api.startRace(s.race.config)
+}
+
+/** Time to press again before a guarded action (stop, reset) falls back to its first step. */
+export const CONFIRM_MS = 3500
+let resetAskedAt = -Infinity
+
+/** Reset from the keyboard: a race in progress needs the shortcut twice. */
+export async function resetWithConfirm(now = performance.now()): Promise<void> {
+  if (isRaceActive(useStore.getState().race) && now - resetAskedAt > CONFIRM_MS) {
+    resetAskedAt = now
+    useStore.getState().pushToast(tNow('rc.reset_again'), 'info')
+    return
+  }
+  resetAskedAt = -Infinity
+  await guarded(() => api.resetRace())
+}
+
 /**
  * Change the next race. Shown at once and saved in the settings, so START pressed on the CU
- * runs it too. The local edit is dropped once saved, unless a newer one came in between.
+ * runs it too. The local edit is dropped once saved or refused (the last valid value comes
+ * back), unless a newer one came in between.
  */
 async function edit(patch: Partial<RaceConfig>, free?: boolean): Promise<boolean> {
   useStore.getState().setRaceOverride(patch)
@@ -69,7 +108,8 @@ async function edit(patch: Partial<RaceConfig>, free?: boolean): Promise<boolean
   )
   const now = useStore.getState()
   if (now.raceOverride === raceOverride) {
-    if (saved) useStore.setState({ raceOverride: {} })
+    // null: no settings loaded yet, the edit still counts for the Start button.
+    if (saved !== null) useStore.setState({ raceOverride: {} })
     useStore.setState({ freeOverride: null })
   }
   return !!saved
@@ -95,7 +135,8 @@ export function setRaceAmount(patch: Partial<Pick<RaceConfig, 'target_laps' | 'd
 
 export function cycleRaceMode(): void {
   const s = useStore.getState()
-  const next = RACE_CHOICES[(RACE_CHOICES.indexOf(selectedMode(s)) + 1) % RACE_CHOICES.length]
+  const choices = raceChoices(s)
+  const next = choices[(choices.indexOf(selectedMode(s)) + 1) % choices.length]
   void selectRaceMode(next)
 }
 
@@ -106,8 +147,8 @@ export function adjustRaceAmount(direction: 1 | -1): void {
   const cfg = effectiveRaceConfig(s.race, s.settings?.race, s.raceOverride)
   const mode = selectedMode(s)
   if (mode === 'laps') {
-    setRaceAmount({ target_laps: Math.min(999, Math.max(1, cfg.target_laps + direction)) })
+    setRaceAmount({ target_laps: Math.min(MAX_LAPS, Math.max(1, cfg.target_laps + direction)) })
   } else if (mode === 'timed') {
-    setRaceAmount({ duration_s: Math.max(10, cfg.duration_s + direction * DURATION_STEP_S) })
+    setRaceAmount({ duration_s: Math.max(MIN_DURATION_S, cfg.duration_s + direction * DURATION_STEP_S) })
   }
 }

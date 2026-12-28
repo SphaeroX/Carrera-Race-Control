@@ -525,8 +525,7 @@ async def test_failed_start_command_leaves_no_stray_race(tmp_path: Path) -> None
         assert ctl.engine.phase is RacePhase.IDLE
         assert ctl.engine.race_id is None
         assert ctl._watchdog is None
-        races = store.list_races()
-        assert len(races) == 1 and races[0]["finished_at"] is not None
+        assert store.list_races() == []
 
     await running(ctl, body)
 
@@ -587,6 +586,8 @@ async def test_connect_while_race_active_closes_the_race(tmp_path: Path) -> None
         await ctl.start_race()
         await wait_for(lambda: ctl.engine.phase is RacePhase.RUNNING)
         race_id = ctl.engine.race_id
+        await ctl._handle(Timer(0, 1000))
+        await ctl._handle(Timer(0, 7000))
         await ctl.connect("serial", "COM3", persist=False)
         assert ctl.engine.phase is RacePhase.FINISHED
         assert store.get_race(race_id)["finished_at"] is not None
@@ -993,13 +994,12 @@ async def test_stop_while_cu_stays_armed_does_not_restart(tmp_path: Path) -> Non
         await ctl.connect("simulator", None, persist=False)
         await ctl.start_race()
         await wait_for(lambda: ctl._last_status is not None and ctl._last_status.start == 1)
-        race_id = ctl.engine.race_id
         await ctl.stop_race()
-        assert ctl.engine.phase is RacePhase.FINISHED
+        assert ctl.engine.phase is RacePhase.IDLE
         await asyncio.sleep(0.4)  # the armed CU keeps reporting light 1
-        assert ctl.engine.phase is RacePhase.FINISHED
-        assert ctl.engine.race_id == race_id
-        assert len(store.list_races()) == 1
+        assert ctl.engine.phase is RacePhase.IDLE
+        assert ctl.engine.race_id is None
+        assert store.list_races() == []  # a start that was given up leaves no trace
         assert track.starts == 1  # the second-press watchdog was cancelled with the stop
         assert [e.type for e in hub(ctl).of("event")].count("race_started") == 0
 

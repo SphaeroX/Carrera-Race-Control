@@ -174,6 +174,61 @@ def test_all_cars_overdue_flags_none():
     assert rig.car(0).incident is None and rig.car(1).incident is None
 
 
+def drive_laps(laps: dict[int, int], until: int, config: RaceConfig | None = None) -> Rig:
+    """Cars cross every ``laps[address]`` ms from t = 0 on; everybody stops at ``until``."""
+    rig = Rig(config)
+    crossings = sorted((t, a) for a, lap in laps.items() for t in range(0, until + 1, lap))
+    for t, address in crossings:
+        rig.cross(address, t)
+        assert of_type(rig.tick(), IncidentStarted) == []
+    return rig
+
+
+@pytest.mark.parametrize(
+    "laps", [{0: 8000, 1: 8500, 2: 9000}, {0: 5000, 1: 9000}, {0: 5000, 1: 15000, 2: 7000}]
+)
+@pytest.mark.parametrize("until", [45_000, 50_000, 54_500])
+def test_a_halt_of_the_whole_field_flags_nobody(laps, until):
+    rig = drive_laps(laps, until, rules(penalty_s=5))
+    assert rig.run(until + 120_000, movers=()) == []
+    assert all(c.penalty_ms == 0 for c in rig.engine.state.cars)
+
+
+def test_the_last_moving_car_is_not_solo_while_the_other_is_off():
+    rig = flagged()
+    # car 1 (last crossing at 24000) stops too: nobody is left to show a live track
+    assert rig.run(100_000, movers=()) == []
+    assert rig.car(1).incident is None
+
+
+def test_a_crash_on_the_first_lap_is_flagged():
+    rig = Rig()
+    rig.cross(0, 0)
+    rig.cross(1)
+    # expected 1.5 x the 6 s of car 1, late after 2.5 x that: 22.5 s
+    assert rig.run(22_500) == []
+    [started] = rig.run(23_000)
+    assert started.address == 0
+    assert rig.car(0).segment_estimates == {}  # borrowed for the detection only
+
+
+def test_a_crash_on_the_first_stretch_with_check_lanes():
+    rig = Rig(sensors=[2])
+    rig.cross(0, 0)
+    rig.cross(1)
+    events = []
+    for t in range(500, 14_001, 500):
+        rig.at(t)
+        if t % 6000 == 2000:
+            rig.cross(1, None, 2)
+        elif t % 6000 == 0:
+            rig.cross(1)
+        events += of_type(rig.tick(), IncidentStarted)
+    # stretch 1 > 2: 2 s for car 1, 3 s borrowed, late after 7.5 s; car 1 had passed at 6 s
+    [started] = events
+    assert (started.address, started.race_time_ms) == (0, 8000)
+
+
 def test_a_solo_car_is_flagged():
     rig = Rig()
     for t in (0, 6000, 12000):
@@ -190,7 +245,9 @@ def test_detect_false_disables_detection():
 def test_overdue_factor_comes_from_the_config():
     rig = two_cars(rules(overdue_factor=1.5))
     assert rig.run(12000 + 9000) == []
-    assert of_type(rig.tick(12000 + 9001), IncidentStarted)
+    # late from 21000 on, flagged as soon as car 1 shows that the track is live
+    [started] = rig.run(12000 + 12000)
+    assert (started.address, started.race_time_ms) == (0, 24000)
 
 
 def test_stretch_between_check_lanes_is_used():
@@ -337,7 +394,8 @@ def test_race_finish_clears_open_incidents():
     rig.at(13000)
     rig.engine.report_incident(1)  # car 1 is reported off: it will not finish by itself
     rig.cross(0, 18000)  # the leader finishes
-    events = rig.tick(18000 + 8000)
+    assert not of_type(rig.tick(18000 + 11999), RaceFinished)
+    events = rig.tick(18000 + 12000)  # 2 x the 6 s lap of car 1
     assert isinstance(events[-1], RaceFinished)
     [cleared] = of_type(events, IncidentCleared)
     assert (cleared.by, cleared.address) == ("race_end", 1)

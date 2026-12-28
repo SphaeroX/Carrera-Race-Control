@@ -7,6 +7,7 @@ import {
   newProgram,
   newSession,
   prepareForSave,
+  programFromTemplate,
   removeSession,
   uniqueId,
   validateProgram,
@@ -52,6 +53,17 @@ describe('program helpers', () => {
     s = removeSession(s, 1)
     expect(s).toHaveLength(2)
     expect(s[1].grid_from).toBeNull()
+  })
+
+  it('builds programs from templates, with the grid from qualifying and a free name', () => {
+    const p = programFromTemplate('evening', 'Race evening', [])
+    expect(p.sessions.map((s) => s.kind)).toEqual(['practice', 'qualifying', 'race'])
+    expect(p.sessions[1].duration_s).toBe(180)
+    expect(p.sessions[2]).toMatchObject({ mode: 'laps', target_laps: 15, grid_from: p.sessions[1].id })
+    expect(validateProgram(p)).toEqual([])
+    const again = programFromTemplate('evening', 'Race evening', [p])
+    expect(again.name).toBe('Race evening 2')
+    expect(again.id).not.toBe(p.id)
   })
 
   it('validates a program', () => {

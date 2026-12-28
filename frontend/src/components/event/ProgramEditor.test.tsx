@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom/vitest'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { ProgramEditor } from './ProgramEditor'
 import { api, ApiError } from '../../lib/api'
 import { newProgram } from '../../lib/program'
@@ -22,7 +23,7 @@ describe('ProgramEditor', () => {
     let cards = screen.getAllByTestId('session-card')
     expect(cards).toHaveLength(3)
     // the qualifying mode select is locked to timed
-    const mode = within(cards[1]).getByDisplayValue('Timed') as HTMLSelectElement
+    const mode = within(cards[1]).getByDisplayValue('Time') as HTMLSelectElement
     expect(mode).toBeDisabled()
     // move the race up: order becomes practice, race, qualifying
     fireEvent.click(within(cards[2]).getByLabelText('Move session up'))
@@ -39,6 +40,39 @@ describe('ProgramEditor', () => {
     expect(within(cards[0]).getByLabelText('Starting order from')).toBeDisabled()
     const sel = within(cards[1]).getByLabelText('Starting order from') as HTMLSelectElement
     expect([...sel.options].map((o) => o.text)).toEqual(['None', '1. Practice'])
+  })
+
+  it('lets laps and minutes be cleared and typed again', async () => {
+    const save = vi.spyOn(api, 'saveProgram').mockImplementation(async (p) => p)
+    const onSaved = vi.fn()
+    render(<ProgramEditor program={base()} canStart onSaved={onSaved} onClose={vi.fn()} />)
+    fireEvent.click(screen.getByTestId('add-race'))
+    const laps = screen.getByTestId('session-laps')
+    await userEvent.clear(laps)
+    await userEvent.type(laps, '8')
+    const minutes = screen.getByTestId('session-minutes') as HTMLInputElement
+    expect(minutes.value).toBe('5')
+    await userEvent.clear(minutes)
+    await userEvent.type(minutes, '2.5')
+    await userEvent.click(screen.getByTestId('program-save-start'))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(expect.anything(), true))
+    expect(save.mock.calls[0][0].sessions.map((s) => [s.target_laps, s.duration_s])).toEqual([
+      [10, 150],
+      [8, 600],
+    ])
+  })
+
+  it('asks before throwing unsaved work away', () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const onClose = vi.fn()
+    render(<ProgramEditor program={base()} onSaved={vi.fn()} onClose={onClose} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(confirm).not.toHaveBeenCalled()
+    expect(onClose).toHaveBeenCalledTimes(1)
+    fireEvent.change(screen.getByTestId('program-name'), { target: { value: 'Cup' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(confirm).toHaveBeenCalled()
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 
   it('shows validation errors and does not save an invalid program', async () => {

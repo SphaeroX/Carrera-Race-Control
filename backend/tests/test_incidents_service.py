@@ -257,7 +257,7 @@ async def test_ownership_resets_when_a_new_race_is_prepared(tmp_path: Path) -> N
         await ctl.shutdown()
 
 
-async def test_not_recalled_when_it_was_not_deployed_by_us(tmp_path: Path) -> None:
+async def test_the_users_pace_car_is_only_recalled_at_the_end(tmp_path: Path) -> None:
     ctl, track, drive = await setup(tmp_path)
     try:
         await drive.learn()
@@ -266,8 +266,9 @@ async def test_not_recalled_when_it_was_not_deployed_by_us(tmp_path: Path) -> No
         await ctl.report_incident(0)  # opens while PAUSED: nothing is deployed
         await ctl.clear_incident(0)
         assert track.paces == 1 and ctl.engine.phase is RacePhase.PAUSED
+        assert ctl.race_state().pace_car_out
         await ctl.stop_race()
-        assert track.paces == 1
+        assert track.paces == 2 and not ctl.race_state().pace_car_out
     finally:
         await ctl.shutdown()
 

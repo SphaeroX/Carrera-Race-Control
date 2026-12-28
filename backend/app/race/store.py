@@ -12,18 +12,20 @@ import sqlite3
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from app.race.models import (
     CarConfig,
+    CarState,
     Driver,
     EventProgram,
     EventState,
     Lap,
     Logo,
     RaceConfig,
+    RaceMode,
     RaceState,
     Settings,
     TrackLayout,
@@ -31,7 +33,9 @@ from app.race.models import (
     utcnow,
 )
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
+
+Outcome = Literal["finished", "stopped"]
 
 # Version 1 baseline (also what a fresh database starts from before migrating).
 _SCHEMA = """
@@ -127,10 +131,13 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     6: (),
     # 7: every lap knows who drove it (old laps: filled in by _backfill_drivers).
     7: (),
+    # 8: how a race ended (old rows: NULL); winners get their driver's name (_backfill_winners).
+    8: (),
 }
 _ADDED_COLUMNS: dict[int, tuple[tuple[str, str, str], ...]] = {
     6: (("races", "layout", "TEXT"), ("races", "track_mode", "TEXT")),
     7: (("laps", "driver_id", "TEXT"), ("laps", "driver_name", "TEXT")),
+    8: (("races", "outcome", "TEXT"),),
 }
 
 # One row per race with derived lap count and best valid lap. Used by list and detail.
@@ -140,6 +147,9 @@ SELECT
     r.started_at AS started_at,
     r.finished_at AS finished_at,
     r.mode AS mode,
+    r.outcome AS outcome,
+    r.track_mode AS track_mode,
+    r.layout AS layout,
     r.winner_name AS winner_name,
     (SELECT COUNT(*) FROM laps l WHERE l.race_id = r.id) AS laps,
     (SELECT MIN(l.lap_ms) FROM laps l WHERE l.race_id = r.id AND l.valid = 1) AS best_lap_ms
@@ -226,6 +236,8 @@ class RaceStore:
                         self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
                 if target == 7:
                     self._backfill_drivers()
+                elif target == 8:
+                    self._backfill_winners()
                 self._conn.execute("UPDATE schema_version SET version = ?", (target,))
 
     def _backfill_drivers(self) -> None:
@@ -250,6 +262,65 @@ class RaceStore:
                 self._conn.execute(
                     "UPDATE track_records SET holder_name = ? WHERE race_id = ? AND address = ?",
                     (name, row["id"], car["address"]),
+                )
+
+    def _backfill_winners(self) -> None:
+        """Results from before schema 8 named the car as winner, and the driver assigned at the
+        end even when somebody else drove the laps: the laps know better."""
+        rows = self._conn.execute(
+            "SELECT id, cars_json, results_json FROM races WHERE results_json IS NOT NULL"
+        ).fetchall()
+        for row in rows:
+            results = json.loads(row["results_json"])
+            drivers = self._lap_drivers(row["id"])
+            for car in results:
+                if car.get("address") in drivers:
+                    car["driver_id"], car["driver_name"] = drivers[car["address"]]
+            winner = next((c for c in results if c.get("position") == 1 and c.get("laps")), None)
+            self._conn.execute(
+                "UPDATE races SET winner_name = ?, results_json = ? WHERE id = ?",
+                (_winner_name(winner, row["cars_json"]), json.dumps(results), row["id"]),
+            )
+
+    def _lap_drivers(self, race_id: int) -> dict[int, tuple[str | None, str | None]]:
+        """Who drove each car of a race according to its laps, see :func:`joined_drivers`."""
+        found: dict[int, dict[str, str]] = {}
+        for lap in self._conn.execute(
+            "SELECT address, driver_id, driver_name FROM laps WHERE race_id = ? ORDER BY id",
+            (race_id,),
+        ):
+            names = found.setdefault(lap["address"], {})
+            if lap["driver_name"]:
+                names[lap["driver_id"] or lap["driver_name"]] = lap["driver_name"]
+        return {address: joined_drivers(names) for address, names in found.items()}
+
+    def tidy_races(self) -> None:
+        """Clean up what an app that was closed (or crashed) mid-race left behind.
+
+        Races without a lap are removed. Races with laps that were never closed get the time of
+        their last lap as the end and results rebuilt from their laps.
+        """
+        with self._write():
+            self._conn.execute("DELETE FROM races WHERE id NOT IN (SELECT race_id FROM laps)")
+            rows = self._conn.execute("SELECT * FROM races WHERE finished_at IS NULL").fetchall()
+            for row in rows:
+                laps = self._conn.execute(
+                    "SELECT * FROM laps WHERE race_id = ? ORDER BY id", (row["id"],)
+                ).fetchall()
+                results = _rebuild_results(row, laps, self._lap_drivers(row["id"]))
+                ended = datetime.fromisoformat(row["started_at"]) + timedelta(
+                    milliseconds=max(lap["race_time_ms"] for lap in laps)
+                )
+                self._conn.execute(
+                    "UPDATE races SET finished_at = ?, outcome = ?, winner_name = ?, "
+                    "results_json = ? WHERE id = ?",
+                    (
+                        ended.isoformat(),
+                        stopped_outcome(RaceMode(row["mode"])),
+                        _winner_name(results[0], row["cars_json"]),
+                        json.dumps(results),
+                        row["id"],
+                    ),
                 )
 
     def close(self) -> None:
@@ -312,23 +383,75 @@ class RaceStore:
                 (config.mode.value, config.model_dump_json(), race_id),
             )
 
-    def finish_race(self, race_id: int, state: RaceState) -> None:
-        """Mark a race finished and store the final standings (cars by position)."""
+    def finish_race(self, race_id: int, state: RaceState, outcome: Outcome = "finished") -> None:
+        """Mark a race finished and store the final standings (cars by position).
+
+        The winner is the driver's name when there is one, else the car's; nobody wins without
+        a completed lap.
+        """
         results = sorted(state.cars, key=lambda c: (c.position is None, c.position or 0))
-        winner = next((c for c in results if c.position == 1), None)
-        results_json = json.dumps([c.model_dump(mode="json") for c in results])
+        dumped = [c.model_dump(mode="json") for c in results]
+        winner = next((c for c in dumped if c["position"] == 1 and c["laps"]), None)
         with self._write():
-            cursor = self._conn.execute(
-                "UPDATE races SET finished_at = ?, winner_name = ?, results_json = ? WHERE id = ?",
+            row = self._conn.execute(
+                "SELECT cars_json FROM races WHERE id = ?", (race_id,)
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"Unknown race id {race_id}")
+            self._conn.execute(
+                "UPDATE races SET finished_at = ?, outcome = ?, winner_name = ?, "
+                "results_json = ? WHERE id = ?",
                 (
                     utcnow().isoformat(),
-                    winner.name if winner is not None else None,
-                    results_json,
+                    outcome,
+                    _winner_name(winner, row["cars_json"]),
+                    json.dumps(dumped),
                     race_id,
                 ),
             )
-            if cursor.rowcount == 0:
+
+    def delete_race(self, race_id: int) -> str | None:
+        """Remove a race with its laps; KeyError when unknown.
+
+        A track record set in that race falls back to the best lap left on the layout (or is
+        removed). Returns the name of that layout, None when no record was touched.
+        """
+        with self.transaction():
+            # The lap is compared too: an imported record carries another machine's race id.
+            record = self._conn.execute(
+                "SELECT t.layout AS layout FROM track_records t JOIN races r ON r.id = t.race_id "
+                "WHERE r.id = ? AND r.layout = t.layout AND EXISTS (SELECT 1 FROM laps l "
+                "WHERE l.race_id = r.id AND l.address = t.address AND l.lap_ms = t.lap_ms)",
+                (race_id,),
+            ).fetchone()
+            deleted = self._conn.execute("DELETE FROM races WHERE id = ?", (race_id,))
+            if deleted.rowcount == 0:
                 raise KeyError(f"Unknown race id {race_id}")
+            if record is None:
+                return None
+            layout = str(record["layout"])
+            self.delete_record(layout)
+            best = next(iter(self.best_laps(layout)), None)
+            if best is not None:
+                self.set_record(self._record_from_lap(layout, best))
+        return layout
+
+    def _record_from_lap(self, layout: str, lap: dict[str, Any]) -> TrackRecordInfo:
+        """The record a lap (a row of :meth:`best_laps`) stands for."""
+        holder = lap["driver_name"]
+        if holder is None:
+            row = self._conn.execute(
+                "SELECT cars_json FROM races WHERE id = ?", (lap["race_id"],)
+            ).fetchone()
+            holder = _car_name(row["cars_json"], lap["address"])
+        return TrackRecordInfo(
+            layout=layout,
+            lap_ms=lap["lap_ms"],
+            address=lap["address"],
+            holder_name=holder,
+            race_id=lap["race_id"],
+            set_at=datetime.fromisoformat(lap["raced_at"]),
+        )
 
     def list_races(self) -> list[dict[str, Any]]:
         """RaceSummary dicts, newest first."""
@@ -422,6 +545,11 @@ class RaceStore:
         return [dict(row) for row in rows]
 
     # ------------------------------------------------------------------ settings
+
+    def has_settings(self) -> bool:
+        with self._lock:
+            row = self._conn.execute("SELECT 1 FROM settings WHERE key = 'settings'").fetchone()
+        return row is not None
 
     def load_settings(self) -> Settings:
         """Persisted settings, or defaults when nothing was saved yet."""
@@ -633,12 +761,83 @@ class RaceStore:
         return int(row["value"])
 
 
+def stopped_outcome(mode: RaceMode) -> Outcome:
+    """How a race ends when it is cut short: open-ended practice has no other end."""
+    return "finished" if mode is RaceMode.PRACTICE else "stopped"
+
+
+def joined_drivers(names: dict[str, str]) -> tuple[str | None, str | None]:
+    """(driver id, name) of a car driven by these people (id -> name, in driving order).
+
+    A car that changed hands has no single id and shows everybody: "Anna / Ben".
+    """
+    if len(names) == 1:
+        ((driver_id, name),) = names.items()
+        return driver_id, name
+    return None, " / ".join(names.values()) or None
+
+
+def _car_name(cars_json: str, address: int) -> str:
+    car = next((c for c in json.loads(cars_json) if c["address"] == address), None)
+    return (car.get("nickname") or car["name"]) if car is not None else f"Car {address + 1}"
+
+
+def _winner_name(winner: dict[str, Any] | None, cars_json: str) -> str | None:
+    """Display name of a result row: driver, else the nickname or name of the car."""
+    if winner is None:
+        return None
+    if winner.get("driver_name"):
+        return str(winner["driver_name"])
+    cars = {c["address"]: c for c in json.loads(cars_json)}
+    return cars.get(winner["address"], {}).get("nickname") or winner.get("name")
+
+
+def _rebuild_results(
+    race: sqlite3.Row,
+    laps: list[sqlite3.Row],
+    drivers: dict[int, tuple[str | None, str | None]],
+) -> list[dict[str, Any]]:
+    """Final standings from the laps alone (no pit stops, penalties or sectors)."""
+    colors = {c["address"]: c["color"] for c in json.loads(race["cars_json"])}
+    names = {c["address"]: c["name"] for c in json.loads(race["cars_json"])}
+    cars: list[CarState] = []
+    for address in sorted({lap["address"] for lap in laps}):
+        own = [lap for lap in laps if lap["address"] == address]
+        valid = [lap["lap_ms"] for lap in own if lap["valid"]]
+        driver_id, driver_name = drivers.get(address, (None, None))
+        cars.append(
+            CarState(
+                address=address,
+                name=names.get(address, f"Car {address + 1}"),
+                color=colors.get(address, "#888888"),
+                laps=len(own),
+                last_lap_ms=own[-1]["lap_ms"],
+                best_lap_ms=min(valid, default=None),
+                avg_lap_ms=round(sum(valid) / len(valid)) if valid else None,
+                total_time_ms=own[-1]["race_time_ms"],
+                lap_times=[lap["lap_ms"] for lap in own],
+                driver_id=driver_id,
+                driver_name=driver_name,
+            )
+        )
+    if race["mode"] == RaceMode.PRACTICE.value:
+        cars.sort(key=lambda c: (c.best_lap_ms is None, c.best_lap_ms or 0, -c.laps))
+    else:
+        cars.sort(key=lambda c: (-c.laps, c.total_time_ms or 0))
+    for position, car in enumerate(cars, start=1):
+        car.position = position
+    return [car.model_dump(mode="json") for car in cars]
+
+
 def _summary_from_row(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": row["id"],
         "started_at": row["started_at"],
         "finished_at": row["finished_at"],
         "mode": row["mode"],
+        "outcome": row["outcome"],
+        "track_mode": row["track_mode"],
+        "layout": row["layout"],
         "winner_name": row["winner_name"],
         "laps": row["laps"],
         "best_lap_ms": row["best_lap_ms"],
