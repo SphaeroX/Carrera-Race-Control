@@ -10,7 +10,7 @@ This is an unofficial tool. See the [trademark notice](#trademarks).
 
 ## Download
 
-Desktop builds are attached to every [release](https://github.com/Fabrimat/Carrera-Race-Control/releases): Windows installers (x64 and ARM64), macOS (`.dmg` / `.zip`, Intel and Apple Silicon) and Linux (`.AppImage` / `.deb`, x64 and ARM64). See [Desktop app](#desktop-app-windows-macos-linux).
+Desktop builds are attached to every [release](https://github.com/Fabrimat/Carrera-Race-Control/releases): Windows installers (x64 and ARM64) and Linux (`.AppImage` / `.deb`, x64 and ARM64). See [Desktop app](#desktop-app-windows-macos-linux).
 
 ## Features
 
@@ -146,7 +146,7 @@ npm run dist       # frontend build + PyInstaller backend + installer for the ho
 **Where data lives.** Windows `%APPDATA%\Carrera Race Control\`, macOS `~/Library/Application Support/Carrera Race Control/`, Linux `~/.config/Carrera Race Control/` (Electron `userData`): `data\` (SQLite database and TTS cache, the `DATA_DIR` of the backend), `logs\backend.log`, `keys.enc.json`, `config.json`, `desktop-prefs.json` (chosen TV display). The File menu opens the data and logs folders. If the backend crashes it is restarted with a growing delay and the window shows a status page meanwhile. 
 ### CI builds
 
-`.github/workflows/desktop.yml` builds the desktop app for Windows **x64** (`windows-latest`) and **ARM64** (`windows-11-arm`), macOS **x64** (`macos-15-intel`) and **arm64** (`macos-15`), and Linux **x64** (`ubuntu-latest`) and **arm64** (`ubuntu-24.04-arm`) on every push to `main` that touches `desktop/`, `backend/` or `frontend/`, on pull requests, on `v*` tags, when a release is published and on manual runs. Backend and frontend tests run on the x64 job. Jobs are independent (a failing macOS or Linux job does not block the Windows installers). Download the files from the run's **Artifacts** (`Carrera-Race-Control-Setup-x64` / `-arm64`, `Carrera-Race-Control-macOS-x64` / `-arm64`, `Carrera-Race-Control-Linux-x64` / `-arm64`).
+`.github/workflows/desktop.yml` builds the desktop app for Windows **x64** (`windows-latest`) and **ARM64** (`windows-11-arm`), and Linux **x64** (`ubuntu-latest`) and **arm64** (`ubuntu-24.04-arm`) on every push to `main` that touches `desktop/`, `backend/` or `frontend/`, on pull requests, on `v*` tags, when a release is published and on manual runs. macOS is not built there; run `npm run dist` on a Mac for that. Backend and frontend tests run on the x64 job. Jobs are independent (a failing Linux job does not block the Windows installers). Download the files from the run's **Artifacts** (`Carrera-Race-Control-Setup-x64` / `-arm64`, `Carrera-Race-Control-Linux-x64` / `-arm64`).
 
 **Releases.** Push a tag (`git tag v0.2.0 && git push origin v0.2.0`) or publish a release in the GitHub UI or with `gh release create`: every installer and package is attached to that release (it is created if missing, existing assets are replaced, so running both triggers is safe). The installer version is the tag without the leading `v`. The text of the release comes from `docs/releases/<tag>.md` if that file exists.
 

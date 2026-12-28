@@ -28,7 +28,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
-      # a failing macOS or Linux job must not block the Windows installers
+      # a failing Linux job must not block the Windows installers
       fail-fast: false
       matrix:
         include:
@@ -44,16 +44,8 @@ jobs:
             # repository variable ARM64_RUNNER (e.g. a larger-runner group label or self-hosted).
             runner: ${{ vars.ARM64_RUNNER || 'windows-11-arm' }}
             python-arch: arm64
-          - os-name: macOS
-            os: mac
-            arch: x64
-            runner: macos-15-intel # Intel (macos-13 was retired by GitHub)
-            python-arch: x64
-          - os-name: macOS
-            os: mac
-            arch: arm64
-            runner: macos-15 # Apple Silicon (macos-14 is no longer offered)
-            python-arch: arm64
+          # No macOS: not needed here, and GitHub had no runner for it. The macOS steps below
+          # stay, so adding a matrix entry (os: mac, runner: macos-15) brings the builds back.
           - os-name: Linux
             os: linux
             arch: x64
