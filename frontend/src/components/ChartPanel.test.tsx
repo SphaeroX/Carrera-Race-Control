@@ -28,15 +28,17 @@ describe('ChartPanel', () => {
   beforeEach(() => useStore.setState({ language: 'en' }))
   afterEach(cleanup)
 
-  it('is just the lap chart without fuel mode (no tabs)', () => {
+  it('offers lap times and best laps without fuel mode', () => {
     render(<ChartPanel race={raceState()} />)
     expect(screen.getByRole('region', { name: 'Lap times' })).toBeInTheDocument()
-    expect(screen.queryByRole('tablist')).toBeNull()
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Lap times', 'Best laps'])
+    fireEvent.click(screen.getByTestId('chart-tab-best'))
+    expect(screen.getByTestId('best-laps-panel')).toBeInTheDocument()
   })
 
   it('offers the strategy view in fuel mode with bars, laps left and the pit warning', () => {
     render(<ChartPanel race={fuelRace()} />)
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Lap times', 'Fuel strategy', 'Fuel chart'])
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Lap times', 'Best laps', 'Fuel strategy', 'Fuel chart'])
     fireEvent.click(screen.getByTestId('chart-tab-strategy'))
     const rows = screen.getAllByTestId('fuel-row')
     expect(rows).toHaveLength(3)
@@ -62,7 +64,7 @@ describe('ChartPanel', () => {
     fireEvent.click(screen.getByTestId('chart-tab-strategy'))
     rerender(<ChartPanel race={{ ...fuelRace(), fuel_mode: false }} />)
     expect(screen.queryByTestId('fuel-strategy')).toBeNull()
-    expect(screen.queryByRole('tablist')).toBeNull()
+    expect(screen.getByTestId('chart-tab-times')).toHaveAttribute('aria-selected', 'true')
   })
 
   it('builds the fuel chart rows from fuel_laps, skipping unknown levels', () => {

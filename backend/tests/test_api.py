@@ -788,3 +788,18 @@ def test_settings_shortcuts_limits(make_client) -> None:
 
     body["shortcuts"] = {"a": "X" * 41}
     assert client.put("/api/settings", json=body).json()["code"] == "settings_invalid"
+
+
+def test_best_laps_endpoint(make_client) -> None:
+    from app.race.models import Lap, RaceConfig
+
+    client = make_client()
+    ctl = client.app.state.controller
+    assert client.get("/api/best-laps").json() == {"layout": "default", "laps": []}
+    race_id = ctl.store.create_race(RaceConfig(), ctl.settings.cars, "oval", "ble")
+    anna = ctl.create_driver("Anna", None, "")
+    lap = Lap(address=1, lap_number=1, lap_ms=5000, race_time_ms=5000)
+    ctl.store.add_lap(race_id, lap, anna)
+    ctl.store.add_lap(race_id, lap.model_copy(update={"address": 2, "lap_ms": 6000}))
+    laps = client.get("/api/best-laps", params={"layout": "oval"}).json()["laps"]
+    assert [(x["name"], x["lap_ms"]) for x in laps] == [("Anna", 5000), ("Car 3", 6000)]

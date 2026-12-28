@@ -138,7 +138,10 @@ export const en = {
   'controls.pace_car': 'Pace car',
   'controls.pace_car_off': 'Resume race',
   'controls.reset': 'Reset',
+  'controls.free_hint': 'Free training: timing starts when a car crosses the line, no Start needed.',
+  'controls.free_finished': 'Press Reset to go on timing.',
 
+  'mode.free': 'Free',
   'mode.practice': 'Practice',
   'mode.laps': 'Laps',
   'mode.timed': 'Timed',
@@ -146,6 +149,7 @@ export const en = {
   'phase.idle': 'Idle',
   'phase.starting': 'Starting',
   'phase.running': 'Running',
+  'phase.free_run': 'Free run',
   'phase.paused': 'Pace car',
   'phase.finished': 'Finished',
 
@@ -232,6 +236,7 @@ export const en = {
   'tv.results.best': 'Best lap',
 
   'event.race_started': 'Race started ({mode})',
+  'event.free_run_started': 'Free timing started',
   'event.lap_completed': '{name}: lap {lap} in {time}',
   'event.lap_invalid': '{name}: lap {lap} ({time}) not counted for best lap',
   'event.best_lap_overall': '{name}: overall best lap {time}',
@@ -265,6 +270,10 @@ export const en = {
   'history.export_json': 'Export JSON',
   'history.avg': 'Average',
   'history.pit_stops': 'Pit stops',
+  'bestlaps.title': 'Best laps',
+  'bestlaps.empty': 'No lap times yet for this layout.',
+  'bestlaps.driver': 'Driver',
+  'bestlaps.gap': 'Gap',
   'records.title': 'Track records',
   'records.empty': 'No track records yet.',
   'records.layout': 'Layout',

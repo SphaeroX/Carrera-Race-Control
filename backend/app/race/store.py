@@ -31,7 +31,7 @@ from app.race.models import (
     utcnow,
 )
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 # Version 1 baseline (also what a fresh database starts from before migrating).
 _SCHEMA = """
@@ -125,9 +125,12 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     # 6: the garage stats need the layout and the track mode of every race (old rows: NULL).
     # ALTER TABLE ADD COLUMN is not idempotent: see _add_missing_columns.
     6: (),
+    # 7: every lap knows who drove it (old laps: filled in by _backfill_drivers).
+    7: (),
 }
 _ADDED_COLUMNS: dict[int, tuple[tuple[str, str, str], ...]] = {
     6: (("races", "layout", "TEXT"), ("races", "track_mode", "TEXT")),
+    7: (("laps", "driver_id", "TEXT"), ("laps", "driver_name", "TEXT")),
 }
 
 # One row per race with derived lap count and best valid lap. Used by list and detail.
@@ -221,7 +224,33 @@ class RaceStore:
                     have = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
                     if column not in have:
                         self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+                if target == 7:
+                    self._backfill_drivers()
                 self._conn.execute("UPDATE schema_version SET version = ?", (target,))
+
+    def _backfill_drivers(self) -> None:
+        """Name the drivers of laps and records from before schema 7.
+
+        The only trace is the final classification of a race: the drivers assigned when it
+        ended. Races without one keep the car.
+        """
+        rows = self._conn.execute(
+            "SELECT id, results_json FROM races WHERE results_json IS NOT NULL"
+        ).fetchall()
+        for row in rows:
+            for car in json.loads(row["results_json"]):
+                name = car.get("driver_name")
+                if not name:
+                    continue
+                self._conn.execute(
+                    "UPDATE laps SET driver_id = ?, driver_name = ? "
+                    "WHERE race_id = ? AND address = ? AND driver_name IS NULL",
+                    (car.get("driver_id"), name, row["id"], car["address"]),
+                )
+                self._conn.execute(
+                    "UPDATE track_records SET holder_name = ? WHERE race_id = ? AND address = ?",
+                    (name, row["id"], car["address"]),
+                )
 
     def close(self) -> None:
         """Close the underlying connection. Safe to call more than once."""
@@ -257,12 +286,12 @@ class RaceStore:
             raise RuntimeError("SQLite did not return a race id")
         return race_id
 
-    def add_lap(self, race_id: int, lap: Lap) -> None:
+    def add_lap(self, race_id: int, lap: Lap, driver: Driver | None = None) -> None:
         """Append a completed lap to a race. Raises sqlite3.IntegrityError for unknown races."""
         with self._write():
             self._conn.execute(
-                "INSERT INTO laps (race_id, address, lap_number, lap_ms, race_time_ms, valid) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO laps (race_id, address, lap_number, lap_ms, race_time_ms, valid, "
+                "driver_id, driver_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     race_id,
                     lap.address,
@@ -270,7 +299,17 @@ class RaceStore:
                     lap.lap_ms,
                     lap.race_time_ms,
                     int(lap.valid),
+                    driver.id if driver is not None else None,
+                    (driver.nickname or driver.name) if driver is not None else None,
                 ),
+            )
+
+    def update_race_config(self, race_id: int, config: RaceConfig) -> None:
+        """The format of a race changed before its countdown."""
+        with self._write():
+            self._conn.execute(
+                "UPDATE races SET mode = ?, config_json = ? WHERE id = ?",
+                (config.mode.value, config.model_dump_json(), race_id),
             )
 
     def finish_race(self, race_id: int, state: RaceState) -> None:
@@ -361,6 +400,26 @@ class RaceStore:
                 entry["best_lap_ms"] = row["lap_ms"]
                 entry["best_lap_layout"] = row["layout"]
         return stats
+
+    def best_laps(self, layout: str) -> list[dict[str, Any]]:
+        """The best valid lap of every driver on a layout, fastest first.
+
+        Laps without a driver are grouped per car (``driver_name`` None). Simulator races are
+        excluded (as from the track records).
+        """
+        with self._lock:
+            # SQLite takes the other columns from the row that holds the MIN().
+            rows = self._conn.execute(
+                "SELECT MIN(l.lap_ms) AS lap_ms, l.address AS address, l.driver_id AS driver_id, "
+                "l.driver_name AS driver_name, l.race_id AS race_id, r.started_at AS raced_at "
+                "FROM laps l JOIN races r ON r.id = l.race_id "
+                "WHERE l.valid = 1 AND r.layout = ? "
+                "AND (r.track_mode IS NULL OR r.track_mode <> 'simulator') "
+                "GROUP BY COALESCE('d:' || l.driver_id, 'c:' || l.address) "
+                "ORDER BY MIN(l.lap_ms), l.id",
+                (layout,),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     # ------------------------------------------------------------------ settings
 

@@ -14,8 +14,8 @@ Desktop builds are attached to every [release](https://github.com/Fabrimat/Carre
 
 ## Features
 
-- **Live timing**: position, laps, last and best lap (purple for the overall best), gaps, sector times with Check Lanes, fuel bar, pit badge, animated position changes, track records per layout.
-- **Race control**: free practice, N laps, timed race; start lights, stop, reset, pace car. Fits a 16:9 screen without scrolling.
+- **Live timing**: position, laps, last and best lap (purple for the overall best), gaps, sector times with Check Lanes, fuel bar, pit badge, animated position changes, track records per layout and a ranking of every driver's best lap.
+- **Race control**: free practice, N laps, timed race; start lights, stop, reset, pace car. The "Free" mode records laps without pressing Start; the mode chosen on the dashboard also applies to START on the Control Unit. Fits a 16:9 screen without scrolling.
 - **Track map**: draw the layout in the editor or turn a photo of the track into a map with AI; cars move along it live, estimated between sensor crossings.
 - **TV mode** (`#/tv`): F1-style broadcast graphics for a second screen: timing tower, banners for overtakes, fastest laps, false starts, incidents and session results. The desktop app opens it fullscreen on another monitor.
 - **AI commentator**: lines written live by an LLM (Anthropic or OpenAI) or from templates, spoken with ElevenLabs; a priority director so it never talks over itself; character budgets.

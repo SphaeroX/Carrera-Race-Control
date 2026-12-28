@@ -436,3 +436,63 @@ def test_garage_stats_per_address_exclude_simulator_races() -> None:
         assert 2 not in stats  # only simulator laps
     finally:
         store.close()
+
+
+# --------------------------------------------------------------------------- schema 7, best laps
+
+
+def test_best_laps_ranks_drivers_per_layout_without_simulator() -> None:
+    from app.race.models import Driver
+
+    store = RaceStore(":memory:")
+    anna, bea = Driver(id="anna", name="Anna"), Driver(id="bea", name="Bea", nickname="B")
+    cfg = RaceConfig(mode=RaceMode.PRACTICE)
+    real = store.create_race(cfg, CARS, "oval", "ble")
+    sim = store.create_race(cfg, CARS, "oval", "simulator")
+    other = store.create_race(cfg, CARS, "eight", "ble")
+
+    def lap(race: int, address: int, ms: int, driver: Driver | None, valid: bool = True) -> None:
+        item = Lap(address=address, lap_number=1, lap_ms=ms, race_time_ms=ms, valid=valid)
+        store.add_lap(race, item, driver)
+
+    lap(real, 0, 6000, anna)
+    lap(real, 1, 5800, anna)  # the same driver in another car
+    lap(real, 1, 5900, bea)  # another driver in the same car
+    lap(real, 1, 5000, bea, valid=False)
+    lap(real, 2, 7000, None)
+    lap(sim, 0, 1000, anna)
+    lap(other, 0, 2000, anna)
+    rows = [(r["driver_name"], r["address"], r["lap_ms"]) for r in store.best_laps("oval")]
+    assert rows == [("Anna", 1, 5800), ("B", 1, 5900), (None, 2, 7000)]
+    assert store.best_laps("nowhere") == []
+
+
+def test_v6_database_learns_the_drivers_from_the_race_results(tmp_path: Path) -> None:
+    path = tmp_path / "v6.db"
+    store = RaceStore(path)
+    ids = [store.create_race(RaceConfig(), CARS, "oval", "ble") for _ in range(2)]
+    for race_id, ms in zip(ids, (5000, 5500), strict=True):
+        store.add_lap(race_id, Lap(address=1, lap_number=1, lap_ms=ms, race_time_ms=ms))
+    store.set_record(
+        TrackRecordInfo(layout="oval", lap_ms=5000, address=1, holder_name="Car 2", race_id=ids[0])
+    )
+    store.close()
+    conn = sqlite3.connect(path)
+    results = '[{"address": 1, "driver_id": "anna", "driver_name": "Anna"}, {"address": 2}]'
+    conn.execute("UPDATE races SET results_json = ? WHERE id = ?", (results, ids[0]))
+    conn.execute("ALTER TABLE laps DROP COLUMN driver_id")
+    conn.execute("ALTER TABLE laps DROP COLUMN driver_name")
+    conn.execute("UPDATE schema_version SET version = 6")
+    conn.commit()
+    conn.close()
+
+    store = RaceStore(path)
+    try:
+        assert [(r["driver_id"], r["lap_ms"]) for r in store.best_laps("oval")] == [
+            ("anna", 5000),
+            (None, 5500),  # that race has no classification
+        ]
+        record = store.get_record("oval")
+        assert record is not None and record.holder_name == "Anna"
+    finally:
+        store.close()

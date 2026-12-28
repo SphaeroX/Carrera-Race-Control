@@ -3,9 +3,17 @@ import { useT } from '../i18n/useT'
 import { api } from '../lib/api'
 import { guarded } from '../lib/errors'
 import { audioPlayer } from '../lib/audio'
-import { effectiveRaceConfig, isRaceActive, RACE_MODES, startRace } from '../lib/raceActions'
+import {
+  canEditRaceConfig,
+  effectiveRaceConfig,
+  isRaceActive,
+  RACE_CHOICES,
+  selectedMode,
+  selectRaceMode,
+  setRaceAmount,
+  startRace,
+} from '../lib/raceActions'
 import { useStore } from '../lib/store'
-import type { RaceMode } from '../lib/types'
 
 const btnFull =
   'rounded-md px-5 py-3 text-lg font-bold uppercase tracking-wide transition disabled:cursor-not-allowed disabled:opacity-35'
@@ -22,7 +30,8 @@ export function RaceControls({ compact = false }: { compact?: boolean }) {
   const race = useStore((s) => s.race)
   const defaults = useStore((s) => s.settings?.race)
   const override = useStore((s) => s.raceOverride)
-  const setOverride = useStore((s) => s.setRaceOverride)
+  const mode = useStore(selectedMode)
+  const editable = canEditRaceConfig(race)
   const [busy, setBusy] = useState(false)
   const active = isRaceActive(race)
   // While an event runs, the backend already holds the current session's spec as the race
@@ -40,7 +49,7 @@ export function RaceControls({ compact = false }: { compact?: boolean }) {
   }
   const numInput = (key: 'target_laps' | 'duration_s', v: string) => {
     const n = Math.max(1, Math.floor(Number(v) || 1))
-    setOverride({ [key]: n })
+    setRaceAmount({ [key]: n })
   }
 
   return (
@@ -81,22 +90,32 @@ export function RaceControls({ compact = false }: { compact?: boolean }) {
         </dl>
       ) : (
         <div className={`flex flex-wrap items-end gap-4 ${compact ? '' : 'mb-3'}`}>
-          <label className="flex flex-col gap-1 text-xs uppercase tracking-widest text-dim">
+          <div className="flex flex-col gap-1 text-xs uppercase tracking-widest text-dim">
             {t('controls.mode')}
-            <select
-              className={field}
-              value={cfg.mode}
-              disabled={active}
-              onChange={(e) => setOverride({ mode: e.target.value as RaceMode })}
+            <div
+              role="radiogroup"
+              aria-label={t('controls.mode')}
+              className="flex overflow-hidden rounded-md border border-line"
             >
-              {RACE_MODES.map((m) => (
-                <option key={m} value={m}>
+              {RACE_CHOICES.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  role="radio"
+                  aria-checked={mode === m}
+                  disabled={!editable}
+                  title={m === 'free' ? t('controls.free_hint') : undefined}
+                  className={`${compact ? 'px-2 py-1.5 text-sm' : 'px-3 py-2.5 text-base'} font-bold normal-case tracking-normal transition disabled:cursor-not-allowed ${
+                    mode === m ? 'bg-amber text-black' : 'bg-panel-2 text-ink hover:text-amber disabled:opacity-35'
+                  }`}
+                  onClick={() => void selectRaceMode(m)}
+                >
                   {t(`mode.${m}`)}
-                </option>
+                </button>
               ))}
-            </select>
-          </label>
-          {cfg.mode === 'laps' && (
+            </div>
+          </div>
+          {mode === 'laps' && (
             <label className="flex flex-col gap-1 text-xs uppercase tracking-widest text-dim">
               {t('controls.laps')}
               <input
@@ -105,12 +124,12 @@ export function RaceControls({ compact = false }: { compact?: boolean }) {
                 min={1}
                 max={999}
                 value={cfg.target_laps}
-                disabled={active}
+                disabled={!editable}
                 onChange={(e) => numInput('target_laps', e.target.value)}
               />
             </label>
           )}
-          {cfg.mode === 'timed' && (
+          {mode === 'timed' && (
             <label className="flex flex-col gap-1 text-xs uppercase tracking-widest text-dim">
               {t('controls.duration')}
               <input
@@ -118,24 +137,29 @@ export function RaceControls({ compact = false }: { compact?: boolean }) {
                 type="number"
                 min={10}
                 value={cfg.duration_s}
-                disabled={active}
+                disabled={!editable}
                 onChange={(e) => numInput('duration_s', e.target.value)}
               />
             </label>
           )}
         </div>
       )}
+      {!session && mode === 'free' && !race.free_run && (
+        <p className={`text-sm text-dim ${compact ? 'w-0 min-w-full' : 'mb-3'}`} role="status">
+          {t(race.phase === 'finished' ? 'controls.free_finished' : 'controls.free_hint')}
+        </p>
+      )}
       <div className="flex flex-wrap gap-3">
         <button
           className={`${btn} bg-go text-black`}
-          disabled={active || busy}
+          disabled={active || busy || (!session && mode === 'free')}
           onClick={() => void run(() => startRace())}
         >
           {t('controls.start')}
         </button>
         <button
           className={`${btn} bg-signal text-white`}
-          disabled={!active || busy}
+          disabled={(!active && !race.free_run) || busy}
           onClick={() => void run(() => api.stopRace())}
         >
           {t('controls.stop')}

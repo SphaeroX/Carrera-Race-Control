@@ -2,7 +2,7 @@ import { api } from './api'
 import { audioPlayer, loadVolume, saveVolume } from './audio'
 import { openTvWindow } from './desktop'
 import { guarded } from './errors'
-import { adjustRaceAmount, cycleRaceMode, isRaceActive, startRace } from './raceActions'
+import { adjustRaceAmount, cycleRaceMode, isRaceActive, selectedMode, startRace } from './raceActions'
 import { saveSettings } from './settingsSave'
 import { getSfxPrefs, setSfxEnabled } from './sfx'
 import { useStore, tNow } from './store'
@@ -129,6 +129,7 @@ const RUN: Record<string, () => void | Promise<void>> = {
   'race.start': () => {
     const race = useStore.getState().race
     if (starting || isRaceActive(race)) return
+    if (!race.session && selectedMode(useStore.getState()) === 'free') return
     starting = true
     unlock()
     return guarded(() => startRace())
@@ -138,7 +139,8 @@ const RUN: Record<string, () => void | Promise<void>> = {
       })
   },
   'race.stop': () => {
-    if (!isRaceActive(useStore.getState().race)) return
+    const race = useStore.getState().race
+    if (!isRaceActive(race) && !race.free_run) return
     return guarded(() => api.stopRace()).then(() => undefined)
   },
   'race.reset': () => guarded(() => api.resetRace()).then(() => undefined),

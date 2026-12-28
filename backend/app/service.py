@@ -64,6 +64,7 @@ from app.race.bundle import null_unknown_logos
 from app.race.engine import RaceEngine
 from app.race.models import (
     DEFAULT_CAR_COLORS,
+    BestLapEntry,
     CarConfig,
     CarPaired,
     ClassificationRow,
@@ -522,6 +523,7 @@ class RaceController:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
         await self._close_track()
+        self._end_free_run()
         self.hub.close_all()
         with contextlib.suppress(Exception):
             self.store.close()
@@ -650,6 +652,25 @@ class RaceController:
             log.exception("could not load the track record of %r", layout)
             return None
 
+    def _driver_of(self, address: int) -> Driver | None:
+        """The driver assigned to a car right now."""
+        driver_id = self._event_state.assignments.get(address)
+        return self._driver_map().get(driver_id) if driver_id is not None else None
+
+    def best_laps(self, layout: str) -> list[BestLapEntry]:
+        """The best lap of every driver on a layout, fastest first."""
+        drivers = self._driver_map()
+        entries = []
+        for row in self.store.best_laps(layout):
+            driver = drivers.get(row["driver_id"] or "")
+            stored = row.pop("driver_name")
+            if driver is not None:
+                name = driver.nickname or driver.name
+            else:
+                name = stored or self._holder_name(row["address"])
+            entries.append(BestLapEntry(name=name, **row))
+        return entries
+
     def _holder_name(self, address: int) -> str:
         car = self.cars_by_address().get(address)
         return (car.nickname or car.name) if car is not None else f"Car {address + 1}"
@@ -663,11 +684,16 @@ class RaceController:
         previous = self.track_record
         if previous is not None and event.lap_ms >= previous.lap_ms:
             return None
+        driver = self._driver_of(event.address)
         info = TrackRecordInfo(
             layout=layout,
             lap_ms=event.lap_ms,
             address=event.address,
-            holder_name=self._holder_name(event.address),
+            holder_name=(
+                (driver.nickname or driver.name)
+                if driver is not None
+                else self._holder_name(event.address)
+            ),
             race_id=race_id,
             set_at=utcnow(),
         )
@@ -718,7 +744,7 @@ class RaceController:
                     None,
                 )
                 if lap is not None:
-                    self.store.add_lap(race_id, lap)
+                    self.store.add_lap(race_id, lap, self._driver_of(lap.address))
             elif isinstance(event, RaceFinished):
                 self.store.finish_race(race_id, state)
         except Exception:
@@ -756,17 +782,70 @@ class RaceController:
             except Exception:
                 log.exception("error while handling %r", msg)
 
+    def _race_on(self) -> bool:
+        """A race is starting or running. A free run does not count: it blocks nothing."""
+        return self.engine.phase in _ACTIVE and not self.engine.free_run
+
+    def _wants_free_run(self, msg: Timer | Status) -> bool:
+        """A car crosses the line while nothing is going on: time it without START."""
+        return (
+            self.settings.free_timing
+            and isinstance(msg, Timer)
+            and msg.sector == 1
+            and 0 <= msg.address <= 5
+            and self.engine.phase is RacePhase.IDLE
+            and self._current_session() is None  # event sessions always start with START
+            and self._waiting_pairing() is None
+        )
+
+    def _close_free_run(self, state: RaceState) -> None:
+        """Close the stored row of a free run (there is none before its first lap)."""
+        race_id, self.engine.race_id = self.engine.race_id, None
+        if race_id is None:
+            return
+        try:
+            self.store.finish_race(race_id, state)
+        except Exception:
+            log.exception("could not close free run %s", race_id)
+
+    def _end_free_run(self) -> None:
+        """Back to IDLE without a RaceFinished (nobody won anything); laps stay stored."""
+        if not self.engine.free_run:
+            return
+        self._close_free_run(self.race_state())
+        self.engine.reset()
+        self._mark_dirty()
+
     async def _handle(self, msg: Timer | Status) -> None:
         before = self.engine.phase
-        events = self.engine.handle(msg)
+        free_state = None
+        if self.engine.free_run:
+            before = RacePhase.IDLE  # for everything below, a free run is "no race"
+            if isinstance(msg, Status) and 1 <= msg.start <= 6:
+                free_state = self.race_state()  # START on the CU may be about to replace it
+        started: list[RaceEvent] = []
+        if self._wants_free_run(msg):
+            self.engine.race_id = None
+            started = self.engine.begin_free_run()
+        events = started + self.engine.handle(msg)
+        if free_state is not None and not self.engine.free_run:
+            self._close_free_run(free_state)
         paired, consumed = self._pairing_crossing(msg, before)
         events.extend(paired)
         if not consumed:  # a waiting pairing takes the crossing before "assign on next crossing"
             events.extend(self._crossing_assignment(msg, before))
         after = self.engine.phase
-        if after in _ACTIVE:
+        if self._race_on():
             self._cancel_pairing_for_race()  # e.g. START pressed on the CU while pairing
-        if before in (RacePhase.IDLE, RacePhase.FINISHED) and after in _ACTIVE:
+        if self.engine.free_run:
+            # Stored from the first lap on, so placing cars on the grid leaves no empty race.
+            if self.engine.race_id is None and any(isinstance(e, LapCompleted) for e in events):
+                self._new_race_in_store(self.engine.config)
+        elif before is RacePhase.STARTING and after is RacePhase.IDLE:
+            log.info("start taken back on the Control Unit before the countdown")
+            self._abort_start()
+            self._apply_idle_config()
+        elif before in (RacePhase.IDLE, RacePhase.FINISHED) and after in _ACTIVE:
             # Physical START on the CU: the engine auto-prepared, record the race.
             log.info("race started from the Control Unit")
             self._new_race_in_store(self.engine.config)
@@ -896,6 +975,7 @@ class RaceController:
             )
         async with self._conn_lock:
             await self._teardown()
+            self._end_free_run()
             if self.engine.phase in _ACTIVE:
                 # A new link is a new CU timestamp domain: close the race in progress.
                 log.info("closing the race in progress before connecting a new track")
@@ -999,6 +1079,7 @@ class RaceController:
     async def start_race(self, config: RaceConfig | None = None) -> RaceState:
         track = self._require_track()
         self._cancel_pairing_for_race()
+        self._end_free_run()
         if self.engine.phase in _ACTIVE:
             # Close the race in progress before starting a new one.
             await self._process_events(self.engine.stop())
@@ -1084,6 +1165,7 @@ class RaceController:
     async def reset_race(self) -> RaceState:
         await self._cancel_watchdog()
         await self._recall_pace_car(recheck=False)  # the race is being reset: no redeploy
+        self._end_free_run()
         self.engine.reset()
         self.engine.race_id = None
         self._sequence_seen = False
@@ -1094,6 +1176,8 @@ class RaceController:
                 await self._track.reset_timer()
             except Exception as exc:
                 log.warning("reset command failed: %s", _describe(exc))
+            # A car may have crossed meanwhile: its timestamp predates the CU timer reset.
+            self._end_free_run()
         self._mark_dirty()
         self._schedule_apply()  # changes made during the race are written now
         return self.race_state()
@@ -1241,6 +1325,7 @@ class RaceController:
 
     def update_settings(self, settings: Settings) -> Settings:
         layout_changed = settings.track.layout != self.settings.track.layout
+        race_changed = settings.race != self.settings.race
         self.settings = settings
         if layout_changed:
             self._refresh_layout()
@@ -1248,8 +1333,12 @@ class RaceController:
             self._record_layout = settings.track.layout
             self.track_record = self._load_record(self._record_layout)
         self.engine.update_cars(settings.cars)
+        if not settings.free_timing:
+            self._end_free_run()
         # Used when a race is started from the CU's own START button (event: session spec).
         self._apply_idle_config()
+        if race_changed and self.engine.armed_only and self._current_session() is None:
+            self._change_armed_race(settings.race)
         self.director.update_settings(settings.commentary)
         self._refresh_writer()
         if isinstance(self.tts, ElevenLabsTTS):
@@ -1258,6 +1347,17 @@ class RaceController:
         self._mark_dirty()
         self._schedule_apply()
         return self.settings
+
+    def _change_armed_race(self, config: RaceConfig) -> None:
+        """Mode / laps / duration picked while the CU only waits for the countdown."""
+        self.engine.config = config
+        race_id = self.engine.race_id
+        if race_id is None:
+            return
+        try:
+            self.store.update_race_config(race_id, config)
+        except Exception:
+            log.exception("could not update the format of race %s", race_id)
 
     # ------------------------------------------------------------------ logos
     # Brand logo library (app/logos.py); cars point at one with CarConfig.logo_id.
@@ -1642,7 +1742,7 @@ class RaceController:
     def arm(self, driver_id: str) -> None:
         """The next car over the line gets this driver. Replaces any earlier arming."""
         self.get_driver(driver_id)
-        if self.engine.phase in _ACTIVE:
+        if self._race_on():
             raise ControllerError(409, "A race is in progress", "busy")
         until = self._wall_clock() + timedelta(seconds=ARM_TIMEOUT_S)
 
@@ -1784,8 +1884,10 @@ class RaceController:
         current = self._current_session()
         spec = current[1] if current is not None else None
         self._apply_session_rules(spec)
-        if self.engine.phase not in _ACTIVE:
-            self.engine.config = self._session_config(spec) if spec else self.settings.race
+        if spec is not None:
+            self._end_free_run()  # an event began: its sessions start with START
+        if not self._race_on():
+            self.engine.set_idle_config(self._session_config(spec) if spec else self.settings.race)
         self._mark_dirty()
 
     def get_event(self) -> EventState:
@@ -1793,7 +1895,7 @@ class RaceController:
         return self.event_state.model_copy(deep=True)
 
     def _require_no_race(self, action: str) -> None:
-        if self.engine.phase in _ACTIVE:
+        if self._race_on():
             raise ControllerError(409, f"Cannot {action} while a race is in progress", "busy")
 
     def start_event(self, program_id: str) -> EventState:
@@ -1986,7 +2088,7 @@ class RaceController:
         """The track to write to, or None (not connected, or a race is on: nothing is written
         while STARTING, RUNNING or PAUSED, nor while the pairing wizard waits: the CU may be
         in CODE mode)."""
-        if self.engine.phase in _ACTIVE or self._waiting_pairing() is not None:
+        if self._race_on() or self._waiting_pairing() is not None:
             return None
         return self._connected_track()
 
@@ -2091,7 +2193,7 @@ class RaceController:
 
         Joins the batch already in flight (which then runs one more, forced, pass)."""
         self._require_track()
-        if self.engine.phase in _ACTIVE:
+        if self._race_on():
             raise ControllerError(409, "A race is in progress", "busy")
         self._apply_force = True
         self._apply_wanted = True
@@ -2143,6 +2245,7 @@ class RaceController:
         self, target_address: int, car: CarConfig, from_address: int | None
     ) -> PairingState:
         track = self._require_track()
+        self._end_free_run()  # the wizard needs the crossings for itself
         if self.engine.phase not in (RacePhase.IDLE, RacePhase.FINISHED):
             raise ControllerError(409, "A race is in progress", "busy")
         now = self._wall_clock()

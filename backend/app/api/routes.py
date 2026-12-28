@@ -298,6 +298,13 @@ async def delete_record(request: Request, layout: str) -> dict[str, Any]:
     return {"records": ctl.store.list_records()}
 
 
+@router.get("/api/best-laps")
+async def best_laps(request: Request, layout: str | None = None) -> dict[str, Any]:
+    ctl = controller(request)
+    name = layout if layout is not None else ctl.settings.track.layout
+    return {"layout": name, "laps": ctl.best_laps(name)}
+
+
 # --------------------------------------------------------------------------- commentary
 
 

@@ -214,9 +214,20 @@ class TrackRecordInfo(BaseModel):
     layout: str
     lap_ms: int
     address: int
-    holder_name: str  # car name/nickname at the time the record was set
+    holder_name: str  # driver (without one: car) name at the time the record was set
     race_id: int | None = None
     set_at: datetime = Field(default_factory=utcnow)
+
+
+class BestLapEntry(BaseModel):
+    """A driver's best valid lap on a layout (a car's, when nobody was assigned to it)."""
+
+    name: str  # the driver's current display name, else the car's
+    driver_id: str | None = None
+    address: int
+    lap_ms: int
+    race_id: int
+    raced_at: datetime  # start of that race
 
 
 class SessionInfo(BaseModel):
@@ -247,6 +258,8 @@ class PairingState(BaseModel):
 class RaceState(BaseModel):
     race_id: int | None = None
     phase: RacePhase = RacePhase.IDLE
+    # Free timing without START (phase RUNNING): any START replaces it, see PROTOCOL.
+    free_run: bool = False
     config: RaceConfig = Field(default_factory=RaceConfig)
     start_light: int = 0  # Status.start passthrough, drives the UI lights
     race_time_ms: int = 0  # elapsed race clock
@@ -276,6 +289,7 @@ class RaceStarted(_EventBase):
     type: Literal["race_started"] = "race_started"
     mode: RaceMode
     addresses: list[int] = Field(default_factory=list)
+    free_run: bool = False  # timing began by itself at a crossing, nobody pressed START
 
 
 class LapCompleted(_EventBase):
@@ -504,6 +518,7 @@ class Settings(BaseModel):
     commentary: CommentarySettings = Field(default_factory=CommentarySettings)
     track: TrackSettings = Field(default_factory=TrackSettings)
     race: RaceConfig = Field(default_factory=RaceConfig)
+    free_timing: bool = False  # time laps without START while no race is on (free run)
     # Keyboard shortcut overrides: action id -> key combo (e.g. "Shift+P"); "" disables the
     # action. Missing actions use the defaults defined by the frontend.
     shortcuts: dict[str, str] = Field(default_factory=dict)  # limits: settings_errors()
