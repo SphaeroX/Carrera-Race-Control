@@ -25,7 +25,19 @@ CARS = [
     CarConfig(address=1, name="Blu", color="#1e88e5"),
 ]
 
-SUMMARY_KEYS = {"id", "started_at", "finished_at", "mode", "winner_name", "laps", "best_lap_ms"}
+SUMMARY_KEYS = {
+    "by_best_lap",
+    "id",
+    "started_at",
+    "finished_at",
+    "mode",
+    "outcome",
+    "track_mode",
+    "layout",
+    "winner_name",
+    "laps",
+    "best_lap_ms",
+}
 DETAIL_KEYS = SUMMARY_KEYS | {"config", "results", "laps"}
 LAP_KEYS = {"address", "lap_number", "lap_ms", "race_time_ms", "valid"}
 
@@ -69,7 +81,7 @@ def test_create_add_finish_roundtrip(store: RaceStore) -> None:
     assert detail["mode"] == "laps"
     assert detail["started_at"]
     assert detail["finished_at"]
-    assert detail["winner_name"] == "Rossa"
+    assert detail["winner_name"] == "Rocky"  # the nickname, nobody was assigned
     assert detail["laps"] == [
         {"address": 0, "lap_number": 1, "lap_ms": 6000, "race_time_ms": 6000, "valid": True},
         {"address": 1, "lap_number": 1, "lap_ms": 6500, "race_time_ms": 6500, "valid": True},

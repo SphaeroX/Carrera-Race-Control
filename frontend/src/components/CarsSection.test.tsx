@@ -32,8 +32,8 @@ describe('CarsSection autosave', () => {
     fireEvent.change(name, { target: { value: 'R' } })
     fireEvent.change(name, { target: { value: 'Ro' } })
     fireEvent.change(name, { target: { value: 'Rosso' } })
-    // Another setting changes meanwhile (e.g. the header language switch).
-    act(() => useStore.setState({ settings: settingsResponse({ ui_language: 'it' }) }))
+    // Another device changes a setting meanwhile.
+    srv.edit({ ui_language: 'it' })
     await act(() => vi.advanceTimersByTimeAsync(599))
     expect(srv.puts).toHaveLength(0)
     await act(() => vi.advanceTimersByTimeAsync(2))
@@ -41,7 +41,7 @@ describe('CarsSection autosave', () => {
     expect(srv.puts[0].cars[0].name).toBe('Rosso')
     expect(srv.puts[0].cars[1].name).toBe('Car 2')
     expect(srv.puts[0].ui_language).toBe('it')
-    expect(screen.getByTestId('cars-status')).toHaveTextContent('Salvato ✓') // UI language switched to Italian meanwhile
+    expect(screen.getByTestId('cars-status')).toHaveTextContent('Salvato ✓') // UI language came back in Italian
   })
 
   it('keeps a trailing space typed before a pause', async () => {

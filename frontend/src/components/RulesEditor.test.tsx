@@ -16,7 +16,7 @@ afterEach(() => {
 describe('rules in Settings', () => {
   beforeEach(() => useStore.setState({ settings: settingsResponse(), language: 'en' }))
 
-  it('round-trips incident and pit rules through the save', async () => {
+  it('saves incident and pit rules on its own', async () => {
     const srv = fakeSettingsServer(useStore.getState().settings!)
     vi.stubGlobal('fetch', srv.fetchMock)
     render(<SettingsPage />)
@@ -28,8 +28,7 @@ describe('rules in Settings', () => {
     fireEvent.click(screen.getByTestId('rules-detect'))
     fireEvent.change(screen.getByTestId('rules-min-stops'), { target: { value: '2' } })
     fireEvent.change(screen.getByTestId('rules-missed-penalty'), { target: { value: '45' } })
-    fireEvent.click(screen.getByRole('button', { name: /save/i }))
-    await waitFor(() => expect(srv.puts).toHaveLength(1))
+    await waitFor(() => expect(srv.puts).toHaveLength(1), { timeout: 3000 })
     expect(srv.puts[0].race.incidents).toEqual({ detect: false, overdue_factor: 4, auto_pace_car: true, penalty_s: 5 })
     expect(srv.puts[0].race.pits).toEqual({ min_stops: 2, missed_penalty_s: 45 })
     // the rest of the race config is untouched

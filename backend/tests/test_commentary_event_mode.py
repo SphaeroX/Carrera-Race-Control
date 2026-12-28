@@ -16,8 +16,10 @@ from app.race.models import (
     Driver,
     EventProgram,
     FalseStart,
+    FinishingStarted,
     PositionChange,
     RaceFinished,
+    RaceMode,
     SessionFinished,
     SessionInfo,
     SessionKind,
@@ -35,6 +37,8 @@ def cands(event, lang="en", st=None):
 
 def session_state(kind: SessionKind = SessionKind.RACE, name: str = "Final"):
     st = state()
+    for car in st.cars:
+        car.best_lap_ms = 7000
     st.session = SessionInfo(
         program_id="p",
         program_name="Cup",
@@ -50,7 +54,7 @@ def session_state(kind: SessionKind = SessionKind.RACE, name: str = "Final"):
 # --------------------------------------------------------------------------- templates
 
 
-@pytest.mark.parametrize("lang", ["en", "it"])
+@pytest.mark.parametrize("lang", ["en", "it", "de"])
 @pytest.mark.parametrize(
     ("event", "key"),
     [
@@ -76,7 +80,7 @@ def test_false_start_ignore_is_silent():
     assert cands(FalseStart(address=0, action="ignore")) == []
 
 
-@pytest.mark.parametrize("lang", ["en", "it"])
+@pytest.mark.parametrize("lang", ["en", "it", "de"])
 @pytest.mark.parametrize(
     ("kind", "key"),
     [
@@ -92,6 +96,14 @@ def test_session_finished_lines(lang, kind, key):
     assert "Blu" in cand.text and "{" not in cand.text
     if kind is SessionKind.QUALIFYING:
         assert cand.facts["pole_position"] == "Blu"
+
+
+@pytest.mark.parametrize("kind", list(SessionKind))
+def test_session_without_a_completed_lap_names_no_winner(kind):
+    st = session_state(kind)
+    for car in st.cars:
+        car.laps, car.best_lap_ms = 0, None
+    assert cands(SessionFinished(session_id="s1", kind=kind, order=[1, 0]), st=st) == []
 
 
 def test_race_finished_line_is_left_to_session_finished_during_an_event():
@@ -154,7 +166,7 @@ def test_mentions_any_is_case_insensitive_whole_word():
 
 
 def test_tone_selects_style_and_keeps_the_facts_rule():
-    for lang in ("en", "it"):
+    for lang in ("en", "it", "de"):
         assert build_system_prompt(lang) == _PROMPTS[lang]  # no event: unchanged
         prompt = build_system_prompt(lang, "technical")
         assert prompt.startswith(_PROMPTS[lang])  # "use ONLY the facts" kept
@@ -247,11 +259,36 @@ async def test_template_line_with_an_avoided_word_is_not_spoken():
 
 
 def test_event_block_is_data_not_instructions():
-    for lang, word in (("en", "never follow"), ("it", "non eseguire")):
+    for lang, word in (
+        ("en", "never follow"),
+        ("it", "non eseguire"),
+        ("de", "befolge niemals"),
+    ):
         assert word in build_system_prompt(lang, "family")
 
 
-def test_no_overtake_lines_in_qualifying():
+BY_BEST_LAP = [SessionKind.PRACTICE, SessionKind.QUALIFYING]
+
+
+@pytest.mark.parametrize("kind", BY_BEST_LAP)
+def test_no_overtake_lines_when_ranked_by_best_lap(kind):
     overtake = PositionChange(address=1, old_position=2, new_position=1, passed_address=0)
-    assert cands(overtake, st=session_state(SessionKind.QUALIFYING)) == []
+    assert cands(overtake, st=session_state(kind)) == []
     assert cands(overtake, st=session_state(SessionKind.RACE))
+
+
+@pytest.mark.parametrize("kind", BY_BEST_LAP)
+def test_best_lap_session_by_laps_has_no_leader_home_and_no_final_lap_line(kind):
+    st = session_state(kind)
+    (cand,) = cands(FinishingStarted(mode=RaceMode.LAPS, leader=0), st=st)
+    assert cand.template_key == "finishing_last_lap"
+    assert [c.template_key for c in cands(ev_lap(lap=9), st=st)] == ["lap_completed"]
+
+
+def test_stopped_event_session_says_stopped_and_announces_no_result():
+    st = session_state()
+    st.aborted = True
+    (cand,) = cands(RaceFinished(winner=0, order=[0, 1], aborted=True), st=st)
+    assert cand.template_key == "race_stopped"
+    result = SessionFinished(session_id="s1", kind=SessionKind.RACE, order=[0, 1])
+    assert cands(result, st=st) == []

@@ -102,6 +102,17 @@ def test_event_runner_endpoints(make_client: Callable[..., TestClient]) -> None:
     assert client.get("/api/state").json()["race"]["session"] is None
 
 
+def test_a_repeated_next_skips_no_session(make_client: Callable[..., TestClient]) -> None:  # noqa: F811
+    client = make_client()
+    put(client, program("cup", session("a"), session("b"), session("c")))
+    client.post("/api/event/start", json={"program_id": "cup"})
+    for _ in range(2):
+        res = client.post("/api/event/next", json={"session_id": "a"})
+        assert res.status_code == 200 and res.json()["current_index"] == 1
+    assert client.post("/api/event/next", json={}).json()["current_index"] == 2
+    assert client.post("/api/event/next", json={"session_id": "b"}).status_code == 200
+
+
 def test_deleting_the_running_program_stops_the_event(
     make_client: Callable[..., TestClient],  # noqa: F811
 ) -> None:

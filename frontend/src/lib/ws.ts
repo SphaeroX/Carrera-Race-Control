@@ -1,6 +1,7 @@
 import { audioPlayer } from './audio'
 import { playSfx } from './sfx'
 import { sfxForMessage } from './sfxTriggers'
+import { soundWindow } from './soundWindow'
 import { useStore } from './store'
 import type { WsMessage } from './types'
 
@@ -11,7 +12,8 @@ export function dispatchMessage(msg: WsMessage): void {
   // Sound effects are decided against the state from before the message was applied.
   const sounds = sfxForMessage(useStore.getState().race, msg)
   useStore.getState().applyMessage(msg)
-  sounds.forEach((n) => playSfx(n))
+  const here = soundWindow.plays
+  if (here) sounds.forEach((n) => playSfx(n))
   switch (msg.type) {
     case 'snapshot':
       audioPlayer.setMuted(msg.data.muted)
@@ -20,7 +22,7 @@ export function dispatchMessage(msg: WsMessage): void {
       audioPlayer.setMuted(msg.data.muted)
       break
     case 'commentary':
-      if (!useStore.getState().muted) audioPlayer.play(msg.data)
+      if (here && !useStore.getState().muted) audioPlayer.play(msg.data)
       break
     case 'commentary_stop':
       audioPlayer.stop(msg.data.id)
@@ -30,6 +32,9 @@ export function dispatchMessage(msg: WsMessage): void {
   }
 }
 
+soundWindow.onLost = () => audioPlayer.stop()
+audioPlayer.subscribe(() => soundWindow.setReady(audioPlayer.ready))
+
 export class WsClient {
   private socket: WebSocket | null = null
   private attempt = 0
@@ -38,11 +43,13 @@ export class WsClient {
 
   start(): void {
     this.closed = false
+    soundWindow.start()
     this.open()
   }
 
   stop(): void {
     this.closed = true
+    soundWindow.stop()
     if (this.timer) clearTimeout(this.timer)
     const s = this.socket
     this.socket = null

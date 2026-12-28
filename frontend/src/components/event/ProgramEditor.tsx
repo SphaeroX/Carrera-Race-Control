@@ -18,6 +18,9 @@ import {
   type ProgramIssue,
 } from '../../lib/program'
 import type { CommentaryContext, EventProgram, RaceMode, SessionKind, SessionSpec } from '../../lib/types'
+import { useUnsavedGuard } from '../../lib/useUnsavedGuard'
+import { Fold } from '../Fold'
+import { NumField } from '../NumField'
 import { SessionRules } from '../RulesEditor'
 import { ChipInput } from './ChipInput'
 
@@ -26,7 +29,7 @@ const MODES: RaceMode[] = ['practice', 'laps', 'timed']
 const TONES: CommentaryContext['tone'][] = ['family', 'enthusiastic', 'technical', 'ironic']
 const ACTIONS = ['ignore', 'warn', 'penalty', 'restart'] as const
 
-const input = 'rounded-md border border-line bg-panel-2 px-2 py-1 text-base text-ink num'
+const input = 'w-full min-w-0 rounded-md border border-line bg-panel-2 px-3 py-2 text-base normal-case tracking-normal text-ink'
 
 export function sessionTitle(t: TFunction, s: { kind: SessionKind; name: string }): string {
   return s.name.trim() || t(`ev.kind.${s.kind}`)
@@ -56,7 +59,7 @@ export function issueText(t: TFunction, i: ProgramIssue): string {
 
 function Field({ label, children, className = '' }: { label: string; children: ReactNode; className?: string }) {
   return (
-    <label className={`flex flex-col gap-1 text-xs uppercase tracking-widest text-dim ${className}`}>
+    <label className={`flex min-w-0 flex-col gap-1 text-xs uppercase tracking-widest text-dim ${className}`}>
       {label}
       {children}
     </label>
@@ -82,7 +85,7 @@ function SessionCard({
   const qualifying = spec.kind === 'qualifying'
   const mode = qualifying ? 'timed' : spec.mode
   const set = (patch: Partial<SessionSpec>) => onChange(normaliseSession({ ...spec, ...patch }))
-  const num = (v: string, min: number, max: number) => Math.min(max, Math.max(min, Math.floor(Number(v) || min)))
+  const grid = all.slice(0, index).find((g) => g.id === spec.grid_from)
   return (
     <li
       className="rounded-lg border border-line bg-panel p-3"
@@ -121,9 +124,17 @@ function SessionCard({
           </button>
         </div>
       </div>
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="mb-3 grid gap-3 sm:grid-cols-3">
         <Field label={t('ev.kind')}>
-          <select className={input} value={spec.kind} onChange={(e) => set({ kind: e.target.value as SessionKind })}>
+          <select
+            className={input}
+            value={spec.kind}
+            onChange={(e) => {
+              const kind = e.target.value as SessionKind
+              // A race needs an end: "open end" only makes sense for practice.
+              set({ kind, mode: kind === 'race' && spec.mode === 'practice' ? 'laps' : spec.mode })
+            }}
+          >
             {KINDS.map((k) => (
               <option key={k} value={k}>
                 {t(`ev.kind.${k}`)}
@@ -131,111 +142,121 @@ function SessionCard({
             ))}
           </select>
         </Field>
-        <Field label={t('ev.session_name')}>
-          <input
-            className={input}
-            value={spec.name}
-            maxLength={40}
-            placeholder={t(`ev.kind.${spec.kind}`)}
-            onChange={(e) => set({ name: e.target.value })}
-          />
-        </Field>
-        <Field label={t('controls.mode')}>
+        <Field label={t('evt.ends')}>
           <select
             className={input}
             value={mode}
+            data-testid="session-mode"
             disabled={qualifying}
             title={qualifying ? t('ev.qualifying_timed') : undefined}
             onChange={(e) => set({ mode: e.target.value as RaceMode })}
           >
             {MODES.map((m) => (
               <option key={m} value={m}>
-                {t(`mode.${m}`)}
+                {t(`evt.mode.${m}`)}
               </option>
             ))}
           </select>
         </Field>
         {mode === 'laps' && (
-          <Field label={t('controls.laps')}>
-            <input
-              className={input}
-              type="number"
-              min={1}
-              max={999}
-              value={spec.target_laps}
-              onChange={(e) => set({ target_laps: num(e.target.value, 1, 999) })}
-            />
-          </Field>
+          <NumField
+            label={t('controls.laps')}
+            min={1}
+            max={999}
+            value={spec.target_laps}
+            testId="session-laps"
+            onChange={(target_laps) => set({ target_laps })}
+          />
         )}
         {mode === 'timed' && (
-          <Field label={t('controls.duration')}>
+          <NumField
+            label={t('evt.minutes')}
+            min={0.2}
+            max={1440}
+            step={0.5}
+            integer={false}
+            value={Math.round((spec.duration_s / 60) * 100) / 100}
+            testId="session-minutes"
+            onChange={(minutes) => set({ duration_s: Math.round(minutes * 60) })}
+          />
+        )}
+      </div>
+      <Fold
+        title={t('evt.more')}
+        note={grid ? t('evt.grid_note', { name: sessionTitle(t, grid) }) : undefined}
+        testId="session-more"
+      >
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label={t('ev.session_name')}>
             <input
               className={input}
-              type="number"
-              min={10}
-              max={86400}
-              value={spec.duration_s}
-              onChange={(e) => set({ duration_s: num(e.target.value, 10, 86400) })}
+              value={spec.name}
+              maxLength={40}
+              placeholder={t(`ev.kind.${spec.kind}`)}
+              onChange={(e) => set({ name: e.target.value })}
             />
           </Field>
-        )}
-        <Field label={t('ev.false_start_rule')}>
-          <select
-            className={input}
-            value={spec.false_start.action}
-            onChange={(e) =>
-              set({ false_start: { ...spec.false_start, action: e.target.value as SessionSpec['false_start']['action'] } })
-            }
-          >
-            {ACTIONS.map((a) => (
-              <option key={a} value={a}>
-                {t(`ev.fs.${a}`)}
-              </option>
-            ))}
-          </select>
-        </Field>
-        {spec.false_start.action === 'penalty' && (
-          <Field label={t('ev.penalty_s')}>
-            <input
+          <Field label={t('ev.grid_from')}>
+            <select
               className={input}
-              type="number"
+              value={spec.grid_from ?? ''}
+              disabled={index === 0}
+              onChange={(e) => set({ grid_from: e.target.value || null })}
+            >
+              <option value="">{t('ev.grid_none')}</option>
+              {gridChoices(all, index).map((g) => (
+                <option key={g.id} value={g.id}>
+                  {all.indexOf(g) + 1}. {sessionTitle(t, g)}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label={t('ev.false_start_rule')}>
+            <select
+              className={input}
+              value={spec.false_start.action}
+              onChange={(e) =>
+                set({ false_start: { ...spec.false_start, action: e.target.value as SessionSpec['false_start']['action'] } })
+              }
+            >
+              {ACTIONS.map((a) => (
+                <option key={a} value={a}>
+                  {t(`ev.fs.${a}`)}
+                </option>
+              ))}
+            </select>
+          </Field>
+          {spec.false_start.action === 'penalty' && (
+            <NumField
+              label={t('ev.penalty_s')}
               min={0}
               max={120}
               value={spec.false_start.penalty_s}
-              onChange={(e) => set({ false_start: { ...spec.false_start, penalty_s: num(e.target.value, 0, 120) } })}
+              testId="session-penalty"
+              onChange={(penalty_s) => set({ false_start: { ...spec.false_start, penalty_s } })}
             />
-          </Field>
-        )}
-        <Field label={t('ev.grid_from')}>
-          <select
-            className={input}
-            value={spec.grid_from ?? ''}
-            disabled={index === 0}
-            onChange={(e) => set({ grid_from: e.target.value || null })}
-          >
-            <option value="">{t('ev.grid_none')}</option>
-            {gridChoices(all, index).map((g) => (
-              <option key={g.id} value={g.id}>
-                {all.indexOf(g) + 1}. {sessionTitle(t, g)}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <SessionRules kind="incidents" value={spec.incidents ?? null} onChange={(incidents) => set({ incidents })} />
-        <SessionRules kind="pits" value={spec.pits ?? null} onChange={(pits) => set({ pits })} />
-      </div>
+          )}
+          <SessionRules kind="incidents" value={spec.incidents ?? null} onChange={(incidents) => set({ incidents })} />
+          <SessionRules kind="pits" value={spec.pits ?? null} onChange={(pits) => set({ pits })} />
+        </div>
+      </Fold>
     </li>
   )
 }
 
-/** Full editor for one program: sessions, commentary context, save. */
+/** Full editor for one program: sessions, commentary context, save (and start). */
 export function ProgramEditor({
   program,
+  isNew = false,
+  canStart = false,
   onSaved,
   onClose,
 }: {
   program: EventProgram
-  onSaved: (saved: EventProgram) => void
+  /** Not on the server yet: leaving without saving loses it even when nothing was changed. */
+  isNew?: boolean
+  canStart?: boolean
+  onSaved: (saved: EventProgram, start: boolean) => void
   onClose: () => void
 }) {
   const t = useT()
@@ -244,18 +265,24 @@ export function ProgramEditor({
   const [saving, setSaving] = useState(false)
   const [tried, setTried] = useState(false)
   const issues = validateProgram(draft)
+  const dirty = isNew || draft !== program
+  useUnsavedGuard(dirty)
   const com = draft.commentary
   const setCom = (patch: Partial<CommentaryContext>) => setDraft((d) => ({ ...d, commentary: { ...d.commentary, ...patch } }))
   const setSessions = (sessions: SessionSpec[]) => setDraft((d) => ({ ...d, sessions }))
 
-  const save = async () => {
+  const close = () => {
+    if (!dirty || window.confirm(t('editor.leave_confirm'))) onClose()
+  }
+
+  const save = async (start: boolean) => {
     setTried(true)
     setServerError(null)
     if (issues.length) return
     setSaving(true)
     try {
       const saved = await api.saveProgram(prepareForSave(draft))
-      onSaved(saved)
+      onSaved(saved, start)
     } catch (e) {
       setServerError(apiErrorMessage(e, t))
     } finally {
@@ -266,7 +293,7 @@ export function ProgramEditor({
   return (
     <section className="flex flex-col gap-4" aria-label={t('ev.editor')} data-testid="program-editor">
       <div className="flex flex-wrap items-end gap-3">
-        <Field label={t('ev.program_name')} className="min-w-64 flex-1">
+        <Field label={t('ev.program_name')} className="min-w-56 flex-1">
           <input
             className={`${input} ${tried && issues.some((i) => i.code === 'name_required') ? 'border-signal' : ''}`}
             value={draft.name}
@@ -275,18 +302,31 @@ export function ProgramEditor({
             onChange={(e) => setDraft({ ...draft, name: e.target.value })}
           />
         </Field>
-        <button type="button" className="rounded-md border border-line px-4 py-2 font-bold uppercase hover:border-amber" onClick={onClose}>
-          {t('common.cancel')}
-        </button>
-        <button
-          type="button"
-          className="rounded-md bg-go px-5 py-2 font-bold uppercase text-black disabled:opacity-35"
-          disabled={saving}
-          data-testid="program-save"
-          onClick={() => void save()}
-        >
-          {t('ev.save')}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="min-h-11 rounded-md border border-line px-4 py-2 font-bold uppercase hover:border-amber" onClick={close}>
+            {t('common.cancel')}
+          </button>
+          <button
+            type="button"
+            className={`min-h-11 rounded-md px-5 py-2 font-bold uppercase disabled:opacity-35 ${canStart ? 'border border-go bg-go/20' : 'bg-go text-black'}`}
+            disabled={saving}
+            data-testid="program-save"
+            onClick={() => void save(false)}
+          >
+            {t('drivers.save')}
+          </button>
+          {canStart && (
+            <button
+              type="button"
+              className="min-h-11 rounded-md bg-go px-5 py-2 font-bold uppercase text-black disabled:opacity-35"
+              disabled={saving}
+              data-testid="program-save-start"
+              onClick={() => void save(true)}
+            >
+              {t('evt.save_start')}
+            </button>
+          )}
+        </div>
       </div>
 
       {(tried && issues.length > 0) || serverError ? (
@@ -327,8 +367,7 @@ export function ProgramEditor({
         </div>
       </div>
 
-      <div className="rounded-lg border border-line bg-panel p-3">
-        <h3 className="mb-1 text-sm font-bold uppercase tracking-widest text-dim">{t('ev.commentary')}</h3>
+      <Fold title={t('ev.commentary')} testId="program-commentary">
         <p className="mb-3 text-sm text-dim">{t('ev.commentary_hint')}</p>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label={t('ev.event_name')}>
@@ -355,7 +394,7 @@ export function ProgramEditor({
           </div>
         </div>
         <p className="mt-3 text-xs text-dim">{t('ev.commentary_privacy')}</p>
-      </div>
+      </Fold>
     </section>
   )
 }

@@ -33,7 +33,7 @@ def cands(event, lang="en", verbosity=Verbosity.NORMAL, st=None):
     return candidates(event, st or state(), CARS, verbosity, lang, TemplateBook())
 
 
-@pytest.mark.parametrize("lang", ["en", "it"])
+@pytest.mark.parametrize("lang", ["en", "it", "de"])
 def test_incident_started_is_high_priority_and_names_the_driver(lang):
     [c] = cands(started(), lang)
     assert c.priority == P.HIGH and c.template_key == "incident_started"
@@ -44,12 +44,12 @@ def test_incident_started_is_high_priority_and_names_the_driver(lang):
     assert "{" not in c.text
 
 
-@pytest.mark.parametrize("lang", ["en", "it"])
+@pytest.mark.parametrize("lang", ["en", "it", "de"])
 def test_incident_started_survives_low_verbosity(lang):
     assert cands(started(), lang, Verbosity.LOW)
 
 
-@pytest.mark.parametrize("lang", ["en", "it"])
+@pytest.mark.parametrize("lang", ["en", "it", "de"])
 def test_a_repeat_incident_says_the_count(lang):
     st = state()
     for _ in range(10):  # every variant of the key mentions the count
@@ -57,7 +57,7 @@ def test_a_repeat_incident_says_the_count(lang):
         assert c.template_key == "incident_again"
         assert c.priority == P.HIGH
         assert c.facts["count"] == 3
-        assert ("three" if lang == "en" else "tre") in c.text
+        assert {"en": "three", "it": "tre", "de": "drei"}[lang] in c.text
 
 
 @pytest.mark.parametrize(
@@ -86,7 +86,7 @@ def test_no_place_without_check_lanes_and_sector_variants_use_it():
     assert any("sector two" in t for t in texts)
 
 
-@pytest.mark.parametrize("lang", ["en", "it"])
+@pytest.mark.parametrize("lang", ["en", "it", "de"])
 def test_incident_cleared_is_normal_priority(lang):
     event = IncidentCleared(address=1, by="crossing", lost_ms=21000)
     [c] = cands(event, lang)

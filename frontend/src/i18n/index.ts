@@ -1,8 +1,17 @@
-import { en } from './en'
-import { it } from './it'
+import { de as deBase } from './de'
+import { en as enBase } from './en'
+import { it as itBase } from './it'
+import { pagesTexts } from './parts/pages'
+import { raceTexts } from './parts/race'
+import { tvTexts } from './parts/tv'
 import type { Language } from '../lib/types'
 
-/** Message dictionary shape: every key of `en` maps to a string. `it` must match it. */
+// The base dictionaries plus one file per area (parts/), each holding all its languages.
+export const en = { ...enBase, ...raceTexts.en, ...tvTexts.en, ...pagesTexts.en }
+const it: Messages = { ...itBase, ...raceTexts.it, ...tvTexts.it, ...pagesTexts.it }
+const de: Messages = { ...deBase, ...raceTexts.de, ...tvTexts.de, ...pagesTexts.de }
+
+/** Message dictionary shape: every key of `en` maps to a string. `it` and `de` must match it. */
 export type Messages = { [K in keyof typeof en]: string }
 
 type PluralBase<K> = K extends `${infer B}_other` ? B : never
@@ -11,15 +20,16 @@ export type TKey = Exclude<keyof Messages, `${string}_one` | `${string}_other`> 
 
 export type Params = Record<string, string | number>
 
-export const dictionaries: Record<Language, Messages> = { en, it }
+export const dictionaries: Record<Language, Messages> = { en, it, de }
 
 export function detectLanguage(nav: string | undefined = globalThis.navigator?.language): Language {
-  return nav && nav.toLowerCase().startsWith('it') ? 'it' : 'en'
+  const prefix = nav?.slice(0, 2).toLowerCase()
+  return prefix === 'it' || prefix === 'de' ? prefix : 'en'
 }
 
 /**
  * Translate `key` with `{param}` interpolation. When `params.count` is given and
- * `${key}_one` / `${key}_other` exist, the plural form is picked (en/it share
+ * `${key}_one` / `${key}_other` exist, the plural form is picked (en/it/de share
  * the one/other rule: exactly 1 is singular).
  */
 export function translate(lang: Language, key: TKey, params?: Params): string {

@@ -170,6 +170,7 @@ def test_fuel_state_is_qualitative_and_the_raw_number_is_dropped():
     assert fuel_state(2, 3, "en") == "low" and fuel_state(None, 3, "en") is None
     assert fuel_state(9, 3, "en") == "half" and fuel_state(14, 3, "en") == "full"
     assert fuel_state(0, 3, "en") == "almost empty"
+    assert fuel_state(0, 3, "de") == "fast leer" and fuel_state(14, 3, "de") == "voll"
     assert "fuel" not in verbalise_facts({"fuel": 2, "driver": "Blu"}, "it")
 
 
@@ -399,3 +400,10 @@ async def test_openai_incomplete_response_falls_back_and_warns_once(caplog):
     warnings = [r for r in caplog.records if "incomplete" in r.getMessage()]
     assert len(warnings) == 1 and "max_output_tokens" in warnings[0].getMessage()
     assert writer.available  # not an API error: no backoff
+
+
+def test_german_prompt_is_german_and_covers_every_tone():
+    prompt = build_system_prompt("de")
+    assert "auf Deutsch" in prompt and prompt != build_system_prompt("it")
+    for tone in ("family", "enthusiastic", "technical", "ironic"):
+        assert "Stil:" in build_system_prompt("de", tone)

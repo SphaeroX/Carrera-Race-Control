@@ -3,9 +3,8 @@ import { useT } from '../i18n/useT'
 import { useLogos } from '../lib/logos'
 import { CarLogo } from './CarLogo'
 import { ControllerFields, ControllerSummary } from './ControllerFields'
-import { PairingWizard } from './PairingWizard'
 import { sameController } from '../lib/controller'
-import { apiErrorMessage } from '../lib/errors'
+import { apiErrorMessage, notifyError } from '../lib/errors'
 import {
   applyCarPatches,
   saveSettings,
@@ -14,7 +13,7 @@ import {
 } from '../lib/settingsSave'
 import type { CarConfig } from '../lib/types'
 
-const input = 'rounded-md border border-line bg-panel-2 px-3 py-2'
+const input = 'w-full min-w-0 rounded-md border border-line bg-panel-2 px-3 py-2 text-base normal-case tracking-normal text-ink'
 const AUTOSAVE_MS = 600
 
 type Status = { kind: 'idle' } | { kind: 'saving' } | { kind: 'saved' } | { kind: 'error'; message: string }
@@ -22,7 +21,7 @@ type CarEdits = Record<number, Partial<CarConfig>>
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <label className="flex flex-col gap-1 text-xs uppercase tracking-widest text-dim">
+    <label className="flex min-w-0 flex-col gap-1 text-xs uppercase tracking-widest text-dim">
       {label}
       {children}
     </label>
@@ -63,20 +62,22 @@ function dropSaved(edits: CarEdits, sent: CarEdits): CarEdits {
 }
 
 /**
- * Car name / nickname / colour editor with debounced autosave. Edits live in a local
+ * Car name / nickname / colour / logo / controller editor with debounced autosave, for the
+ * given cars (the Garage opens it for one). Edits live in a local
  * overlay on top of the store's cars; a save PUTs the freshest store settings merged with
  * only these edits, so other settings (e.g. the UI language) are never clobbered.
  */
 export function CarsSection({ cars }: { cars: CarConfig[] }) {
   const t = useT()
-  // The library is loaded by LogosSection (same page) and by CarLogo for unknown ids.
+  // The library is loaded by LogosSection (Garage) and by CarLogo for unknown ids.
   const logos = useLogos((s) => s.logos)
   const [edits, setEdits] = useState<CarEdits>({})
   const [status, setStatus] = useState<Status>({ kind: 'idle' })
-  const [openCtl, setOpenCtl] = useState<number | null>(null)
-  const [pairFor, setPairFor] = useState<number | 'new' | null>(null)
+  const [openCtl, setOpenCtl] = useState<number | null>(cars.length === 1 ? cars[0].address : null)
   const editsRef = useRef<CarEdits>({})
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const mounted = useRef(true)
 
   const flush = useCallback(async () => {
     if (timer.current) clearTimeout(timer.current)
@@ -91,7 +92,8 @@ export function CarsSection({ cars }: { cars: CarConfig[] }) {
       setEdits(editsRef.current)
       setStatus({ kind: 'saved' })
     } catch (e) {
-      setStatus({ kind: 'error', message: apiErrorMessage(e, t) })
+      if (mounted.current) setStatus({ kind: 'error', message: apiErrorMessage(e, t) })
+      else notifyError(e) // closed meanwhile: there is no status line any more
     }
   }, [t])
 
@@ -101,9 +103,14 @@ export function CarsSection({ cars }: { cars: CarConfig[] }) {
   }, [flush])
 
   useEffect(() => {
-    const onUnload = () => saveSettingsKeepalive(sendableEdits(editsRef.current))
+    mounted.current = true
+    const onUnload = () => {
+      const sent = sendableEdits(editsRef.current)
+      if (Object.keys(sent).length > 0) saveSettingsKeepalive((s) => applyCarPatches(s, sent))
+    }
     window.addEventListener('beforeunload', onUnload)
     return () => {
+      mounted.current = false
       window.removeEventListener('beforeunload', onUnload)
       void flushRef.current() // flush pending edits when leaving the page
     }
@@ -124,19 +131,8 @@ export function CarsSection({ cars }: { cars: CarConfig[] }) {
   else if (status.kind === 'error') statusText = t('settings.autosave_error', { error: status.message })
 
   return (
-    <section className="rounded-lg border border-line bg-panel p-4">
-      <div className="mb-3 flex items-center justify-between gap-2">
-        <h3 className="text-sm font-bold uppercase tracking-widest text-dim">{t('settings.cars')}</h3>
-        <button
-          type="button"
-          data-testid="pair-new"
-          className="min-h-9 rounded-md border border-line bg-panel-2 px-3 text-sm font-bold hover:border-go"
-          onClick={() => setPairFor('new')}
-        >
-          {t('pair.open')}
-        </button>
-      </div>
-      <div className="flex flex-col gap-2">
+    <section aria-label={t('settings.cars')}>
+      <div className="flex flex-col gap-4">
         {cars.map((c) => {
           const e = edits[c.address] ?? {}
           const name = e.name ?? c.name
@@ -146,9 +142,8 @@ export function CarsSection({ cars }: { cars: CarConfig[] }) {
           const controller = e.controller ?? c.controller
           const bad = validateCarPatch({ name, color })
           return (
-            <div key={c.address} className="flex flex-col gap-1">
-            <div className="grid grid-cols-[3rem_1fr_1fr_1fr_4rem] items-start gap-3" data-testid="car-row">
-              <span className="num pt-6 text-xl font-bold">{c.address + 1}</span>
+            <div key={c.address} className="flex flex-col gap-3">
+            <div className="grid items-start gap-3 sm:grid-cols-2" data-testid="car-row">
               <Field label={t('settings.car_name')}>
                 <input
                   className={`${input} ${bad.name ? 'border-signal' : ''}`}
@@ -172,7 +167,7 @@ export function CarsSection({ cars }: { cars: CarConfig[] }) {
               <Field label={t('logos.car_logo')}>
                 <span className="flex items-center gap-2">
                   <select
-                    className={`${input} min-w-0 flex-1`}
+                    className={`${input} flex-1`}
                     value={logoId ?? ''}
                     data-testid="car-logo-select"
                     onChange={(ev) => edit(c.address, { logo_id: ev.target.value || null })}
@@ -199,27 +194,18 @@ export function CarsSection({ cars }: { cars: CarConfig[] }) {
                 />
               </Field>
             </div>
-            <div className="ml-[3.75rem] flex flex-col gap-2">
+            <div className="flex flex-col gap-2">
               <div className="flex flex-wrap items-center gap-3 text-sm">
                 <button
                   type="button"
                   aria-expanded={openCtl === c.address}
                   data-testid="car-ctl-toggle"
-                  className="min-h-8 rounded-md border border-line bg-panel-2 px-3 font-bold hover:border-go"
+                  className="min-h-11 rounded-md border border-line bg-panel-2 px-3 font-bold hover:border-go"
                   onClick={() => setOpenCtl(openCtl === c.address ? null : c.address)}
                 >
                   {t('ctl.title')}
                 </button>
                 <ControllerSummary value={controller} />
-                <button
-                  type="button"
-                  data-testid="car-pair"
-                  aria-label={t('pair.open_for', { name })}
-                  className="min-h-8 rounded-md border border-line bg-panel-2 px-3 font-bold hover:border-go"
-                  onClick={() => setPairFor(c.address)}
-                >
-                  {t('pair.pair')}
-                </button>
               </div>
               {openCtl === c.address && (
                 <div className="rounded-md border border-line bg-panel-2/40 p-3">
@@ -247,9 +233,6 @@ export function CarsSection({ cars }: { cars: CarConfig[] }) {
           {statusText}
         </span>
       </p>
-      {pairFor !== null && (
-        <PairingWizard cars={cars} initialAddress={pairFor === 'new' ? null : pairFor} onClose={() => setPairFor(null)} />
-      )}
     </section>
   )
 }

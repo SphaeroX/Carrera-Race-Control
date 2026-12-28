@@ -20,6 +20,9 @@ import time
 
 import uvicorn
 
+from app.config import AppConfig
+from app.lock import DataDirInUse, data_dir_lock
+
 EXIT_GRACE_S = 5.0
 
 log = logging.getLogger("app")
@@ -105,7 +108,11 @@ def main(argv: list[str] | None = None) -> None:
     # Import the app object directly (not by string) so a frozen build needs no dynamic import.
     from app.main import app
 
-    uvicorn.run(app, host=args.host, port=args.port, log_config=None)
+    try:
+        with data_dir_lock(AppConfig().data_dir):
+            uvicorn.run(app, host=args.host, port=args.port, log_config=None)
+    except DataDirInUse as exc:
+        parser.exit(1, f"{exc}\n")  # a plain message instead of uvicorn's traceback
     deadline = time.monotonic() + EXIT_GRACE_S
     for thread in _leftover_threads():
         thread.join(max(0.0, deadline - time.monotonic()))

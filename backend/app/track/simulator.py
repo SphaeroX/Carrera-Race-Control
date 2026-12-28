@@ -146,9 +146,15 @@ class SimulatedCU:
 
     def start(self, t: float) -> None:
         """Like the real CU: the first press arms (light 1 held), the second starts the
-        countdown (lights 2..6, then 7 = go); presses while counting are ignored."""
+        countdown (lights 2..6, then 7 = go); presses while counting are ignored.
+
+        A press during a race halts it: the cars go back to the grid with full tanks and the CU
+        is armed for a new countdown (an assumption, to be verified on the real CU)."""
         if self.started:
-            return
+            if any(kind == "light" for _, _, kind, _ in self._heap):
+                return
+            self._to_grid()
+            self.started = False
         if not self.armed:
             self.armed = True
             self.light = 1
@@ -212,19 +218,22 @@ class SimulatedCU:
             for remaining, kind, arg in self._frozen
         ]
 
-    def reset(self, t: float) -> None:
-        self.cu_offset = 0
-        self.cu_zero = t
-        self.light = 0
+    def _to_grid(self) -> None:
         self.armed = False
-        self.started = False
-        self.paused_at = None
         self._heap.clear()
         self._frozen.clear()
         for car in self.cars:
             car.fuel = MAX_FUEL if car.fuel_setting is None else car.fuel_setting
             car.in_pit = False
             car.crossings = 0
+
+    def reset(self, t: float) -> None:
+        self.cu_offset = 0
+        self.cu_zero = t
+        self.light = 0
+        self.started = False
+        self.paused_at = None
+        self._to_grid()
 
     # ---- simulation
 

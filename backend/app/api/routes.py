@@ -34,7 +34,7 @@ class PhotoRequest(BaseModel):
     image_base64: str
     media_type: Literal["image/jpeg", "image/png", "image/webp"]
     name: Annotated[str, Field(min_length=1, max_length=40)]
-    language: Literal["en", "it"] = "en"
+    language: Literal["en", "it", "de"] = "en"
 
 
 class Keys(BaseModel):
@@ -45,6 +45,8 @@ class Keys(BaseModel):
 
 class SettingsResponse(Settings):
     keys: Keys
+    first_run: bool  # a new database: the UI has never saved settings
+    commentary_language_fixed: bool  # COMMENTARY_LANG is set: the UI should not choose it
 
 
 def controller(request: Request) -> RaceController:
@@ -59,6 +61,8 @@ def _settings_response(ctl: RaceController) -> SettingsResponse:
             anthropic=ctl.config.has_anthropic_key(),
             openai=ctl.config.has_openai_key(),
         ),
+        first_run=ctl.first_run,
+        commentary_language_fixed=ctl.config.commentary_lang_explicit,
     )
 
 
@@ -111,6 +115,11 @@ async def race_reset(request: Request) -> RaceState:
 @router.post("/api/race/pace-car", response_model=RaceState)
 async def race_pace_car(request: Request) -> RaceState:
     return await controller(request).toggle_pace_car()
+
+
+@router.post("/api/race/pace-car/swap", response_model=RaceState)
+async def race_pace_car_swap(request: Request) -> RaceState:
+    return controller(request).swap_pace_car()
 
 
 @router.post("/api/race/incidents/{address}", response_model=RaceState)
@@ -180,6 +189,7 @@ async def put_settings(request: Request, settings: Settings) -> SettingsResponse
     if errors:
         raise ControllerError(422, "; ".join(errors), "settings_invalid")
     ctl.update_settings(settings)
+    ctl.settings_saved_by_ui()
     return _settings_response(ctl)
 
 
@@ -260,6 +270,11 @@ def _race_or_404(ctl: RaceController, race_id: int) -> dict[str, Any]:
 @router.get("/api/races/{race_id}")
 async def get_race(request: Request, race_id: int) -> dict[str, Any]:
     return _race_or_404(controller(request), race_id)
+
+
+@router.delete("/api/races/{race_id}")
+async def delete_race(request: Request, race_id: int) -> dict[str, Any]:
+    return {"races": controller(request).delete_race(race_id)}
 
 
 @router.get("/api/races/{race_id}/export")

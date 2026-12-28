@@ -1,8 +1,9 @@
 import { api } from './api'
-import { audioPlayer, loadVolume, saveVolume } from './audio'
+import { audioPlayer, loadVolume, PREFS_EVENT, saveVolume } from './audio'
 import { openTvWindow } from './desktop'
 import { guarded } from './errors'
-import { adjustRaceAmount, cycleRaceMode, isRaceActive, selectedMode, startRace } from './raceActions'
+import { cancelOrDisconnect, connectTrack } from './connection'
+import { adjustRaceAmount, cycleRaceMode, isRaceActive, resetWithConfirm, selectedMode, startRace } from './raceActions'
 import { saveSettings } from './settingsSave'
 import { getSfxPrefs, setSfxEnabled } from './sfx'
 import { useStore, tNow } from './store'
@@ -10,8 +11,7 @@ import { useStore, tNow } from './store'
 // Handlers of the keyboard shortcut actions. They reuse the same API calls and store actions as
 // the buttons they mirror, and respect the same enabled / disabled conditions.
 
-/** Fired on `window` after a shortcut changed a locally stored preference (volume, effects). */
-export const PREFS_EVENT = 'carrera:prefs'
+export { PREFS_EVENT }
 
 /**
  * Fired on `window` by the scan shortcut. The connection bar answers by setting `detail.handled`
@@ -50,14 +50,12 @@ async function connect(): Promise<void> {
   const address = mode === 'simulator' ? null : (s.settings?.track.address ?? conn.address)
   if (mode !== 'simulator' && !address) return
   unlock()
-  const res = await guarded(() => api.connect(mode, address))
-  if (res) useStore.getState().setConnection(res)
+  await connectTrack(mode, address)
 }
 
 async function disconnect(): Promise<void> {
-  if (useStore.getState().connection.status !== 'connected') return
-  const res = await guarded(() => api.disconnect())
-  if (res) useStore.getState().setConnection(res)
+  const { status } = useStore.getState().connection
+  if (status === 'connected' || status === 'connecting') await cancelOrDisconnect()
 }
 
 async function scan(): Promise<void> {
@@ -128,7 +126,7 @@ let starting = false
 const RUN: Record<string, () => void | Promise<void>> = {
   'race.start': () => {
     const race = useStore.getState().race
-    if (starting || isRaceActive(race)) return
+    if (starting || (isRaceActive(race) && !race.start_aborted)) return
     if (!race.session && selectedMode(useStore.getState()) === 'free') return
     starting = true
     unlock()
@@ -143,7 +141,7 @@ const RUN: Record<string, () => void | Promise<void>> = {
     if (!isRaceActive(race) && !race.free_run) return
     return guarded(() => api.stopRace()).then(() => undefined)
   },
-  'race.reset': () => guarded(() => api.resetRace()).then(() => undefined),
+  'race.reset': () => resetWithConfirm(),
   'race.pace_car': () => {
     const phase = useStore.getState().race.phase
     if (phase !== 'running' && phase !== 'paused') return

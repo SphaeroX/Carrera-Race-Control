@@ -18,7 +18,7 @@ TEMPLATES: dict[str, list[str]] = {
     "leader_lap": [
         "{name} leads the race, lap {lap} in {lap_time}.",
         "{name} is out front, just did {lap_time}.",
-        "{name} heads the pack with {lap} laps done.",
+        "{name} heads the pack, lap {lap} is done.",
         "{name} holds the lead, {lap_time} on that lap.",
     ],
     "final_lap": [
@@ -84,6 +84,29 @@ TEMPLATES: dict[str, list[str]] = {
         "It's over! {winner} takes the win!",
         "A great win for {winner}, {second} comes second!",
         "Race complete, {winner} is the champion!",
+    ],
+    "race_stopped": [
+        "Race stopped! {winner} was in front.",
+        "That's it, stopped early, {winner} was leading.",
+        "Stopped! {winner} was out in front.",
+        "The race has been stopped.",
+        "Stopped early, no finish this time.",
+    ],
+    "finishing_time_up": [
+        "Time is up! Finish your lap!",
+        "The clock is at zero! Bring that lap home!",
+        "That's time! This lap still counts!",
+    ],
+    "finishing_leader_home": [
+        "{winner} is home! Everybody else, finish your lap!",
+        "Chequered flag for {winner}! Finish your lap!",
+        "The leader is home! This lap still counts!",
+        "The flag is out! Bring that lap home!",
+    ],
+    "finishing_last_lap": [
+        "Almost over! Finish your lap!",
+        "Last chance! This lap still counts!",
+        "The session is ending, bring that lap home!",
     ],
     "driver_assigned": [
         "{name} takes car {car}.",

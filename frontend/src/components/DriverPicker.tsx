@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useT } from '../i18n/useT'
 import { api } from '../lib/api'
-import { filterDrivers, guardedDriver, loadRecent, MAX_DRIVER_NAME, resolveTranscript, type Resolved } from '../lib/drivers'
+import { filterDrivers, guardedDriver, loadRecent, MAX_DRIVER_NAME, resolveTranscript, seatsByDriver, type Resolved } from '../lib/drivers'
 import { useStore } from '../lib/store'
 import type { Driver } from '../lib/types'
 import { DriverAvatar } from './DriverAvatar'
@@ -22,6 +22,8 @@ const BIG = 'min-h-12 rounded-md border px-4 py-2 text-base font-bold'
 export function DriverPicker({ title, allowNone = false, onPick, onClose }: Props) {
   const t = useT()
   const drivers = useStore((s) => s.drivers)
+  const assignments = useStore((s) => s.assignments)
+  const seats = useMemo(() => seatsByDriver(assignments), [assignments])
   const [query, setQuery] = useState('')
   const [recent] = useState(loadRecent)
   const [adding, setAdding] = useState(false)
@@ -29,7 +31,11 @@ export function DriverPicker({ title, allowNone = false, onPick, onClose }: Prop
   const [heard, setHeard] = useState<{ text: string; resolved: Resolved } | null>(null)
   const [busy, setBusy] = useState(false)
 
-  const list = useMemo(() => filterDrivers(drivers, query, recent), [drivers, query, recent])
+  // Free drivers first, those who already sit in a car last.
+  const list = useMemo(() => {
+    const found = filterDrivers(drivers, query, recent)
+    return [...found.filter((d) => !seats.has(d.id)), ...found.filter((d) => seats.has(d.id))]
+  }, [drivers, query, recent, seats])
   const guessId = heard?.resolved.kind === 'match' ? heard.resolved.driver.id : null
 
   const create = async (name: string) => {
@@ -122,7 +128,11 @@ export function DriverPicker({ title, allowNone = false, onPick, onClose }: Prop
               <DriverAvatar driver={d} size={36} />
               <span className="truncate">{d.name}</span>
               {d.nickname && <span className="truncate text-sm font-normal text-dim">{d.nickname}</span>}
-              {recent.includes(d.id) && !query && (
+              {seats.has(d.id) ? (
+                <span className="ml-auto shrink-0 rounded-full border border-amber px-2 py-0.5 text-xs text-amber" data-testid="pick-seat">
+                  {t('whod.on_car', { n: (seats.get(d.id) ?? 0) + 1 })}
+                </span>
+              ) : recent.includes(d.id) && !query && (
                 <span className="ml-auto text-xs font-normal uppercase tracking-widest text-dim">{t('who.recent')}</span>
               )}
             </button>

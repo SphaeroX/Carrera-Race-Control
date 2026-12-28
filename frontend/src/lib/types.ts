@@ -1,6 +1,6 @@
 // Mirrors backend/app/race/models.py and docs/PROTOCOL.md. Times are integer ms.
 
-export type Language = 'en' | 'it'
+export type Language = 'en' | 'it' | 'de'
 export type RaceMode = 'practice' | 'laps' | 'timed'
 export type RacePhase = 'idle' | 'starting' | 'running' | 'paused' | 'finished'
 export type Verbosity = 'low' | 'normal' | 'high'
@@ -226,6 +226,15 @@ export interface RaceState {
   best_sectors: (number | null)[]
   session: SessionInfo | null
   pairing: PairingState | null // wave 2: pairing wizard, while not idle
+  finishing: boolean // time is up / the leader has finished: the others complete their lap
+  finishing_ends_ms: number | null // race clock when the race closes without stragglers
+  pause_reason: 'pace_car' | 'link' | 'cu_halt' | null // set while phase is paused
+  pace_car_out: boolean
+  aborted: boolean // finished by Stop before the regular end (laps / timed)
+  start_aborted: boolean // starting, but the lights were aborted by a false start
+  jumped_address: number | null // who jumped the start, when known
+  by_best_lap: boolean // ranked by best lap (practice, qualifying): nobody wins
+  free_timing: boolean // the current setting
 }
 
 // ------------------------------------------------------------------ events
@@ -269,7 +278,8 @@ export type RaceEvent =
       fuel: number | null
     })
   | (EventBase & { type: 'low_fuel'; address: number; fuel: number })
-  | (EventBase & { type: 'race_finished'; winner: number | null; order: number[] })
+  | (EventBase & { type: 'race_finished'; winner: number | null; order: number[]; aborted?: boolean })
+  | (EventBase & { type: 'finishing_started'; mode: RaceMode; leader: number | null })
   | (EventBase & { type: 'idle'; seconds: number })
   | (EventBase & {
       type: 'track_record'
@@ -360,6 +370,7 @@ export interface CommentarySettings {
 export interface TrackSettings {
   mode: TrackMode
   address: string | null
+  auto_connect?: boolean // connect to the saved BLE / serial track at launch
   layout: string
 }
 
@@ -375,6 +386,8 @@ export interface Settings {
 
 export interface SettingsResponse extends Settings {
   keys: { elevenlabs: boolean; anthropic: boolean; openai: boolean }
+  first_run?: boolean // no settings were ever saved: the UI picks its language from the browser
+  commentary_language_fixed?: boolean // COMMENTARY_LANG is set explicitly: do not override it
 }
 
 // ------------------------------------------------------------------ REST shapes
@@ -413,7 +426,11 @@ export interface RaceSummary {
   started_at: string
   finished_at: string | null
   mode: RaceMode
+  layout?: string
+  track_mode?: TrackMode | null // 'simulator' = not a real race
+  outcome?: 'finished' | 'stopped' | null // null: old rows or still open
   winner_name: string | null
+  by_best_lap?: boolean // practice, qualifying: no winner
   laps: number
   best_lap_ms: number | null
 }
@@ -436,6 +453,7 @@ export type WsMessage =
   | { type: 'commentary'; data: CommentaryLine }
   | { type: 'commentary_stop'; data: { id: string } }
   | { type: 'muted'; data: { muted: boolean } }
+  | { type: 'assignments_changed'; data: { assignments: Record<string, string> } } // the full map
 
 
 // ------------------------------------------------------------------ event mode

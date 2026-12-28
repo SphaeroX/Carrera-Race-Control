@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useFormat, useT } from '../../i18n/useT'
 import { useStore } from '../../lib/store'
+import { useCuWait } from '../../lib/useCuWait'
 import type { CommentaryLine, RaceState } from '../../lib/types'
 
 const GO_HOLD_MS = 1800
@@ -11,6 +12,7 @@ const GO_HOLD_MS = 1800
  */
 export function TvStartLights({ race }: { race: RaceState }) {
   const t = useT()
+  const cuWait = useCuWait(race)
   const [holdGo, setHoldGo] = useState(false)
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -33,7 +35,9 @@ export function TvStartLights({ race }: { race: RaceState }) {
 
   const light = race.start_light
   const go = holdGo || light === 7
-  const falseStart = light === 8 || light === 9
+  // The CU blinks 8/9 only briefly: start_aborted holds the false start until the next countdown.
+  const falseStart = !go && race.phase === 'starting' && (race.start_aborted || light === 8 || light === 9)
+  const jumped = falseStart ? race.cars.find((c) => c.address === race.jumped_address) : undefined
   const visible = go || falseStart || (race.phase === 'starting' && light > 0)
   if (!visible) return null
   const lit = light >= 2 && light <= 6 ? light - 1 : 0
@@ -50,13 +54,24 @@ export function TvStartLights({ race }: { race: RaceState }) {
         <div className="tv-lights-label" data-testid="tv-lights-label">
           {go ? t('tv.go') : falseStart ? t('tv.false_start') : light === 1 ? t('lights.prepare') : ''}
         </div>
+        {cuWait && !go && (
+          <div className="tv-lights-sub" data-testid="tv-lights-press">
+            {t('rc.lights.press_start')}
+          </div>
+        )}
+        {falseStart && (
+          <div className="tv-lights-sub" data-testid="tv-lights-sub">
+            {jumped && <b style={{ ['--car' as string]: jumped.color }}>{t('tv.start.jumped', { name: jumped.driver_name || jumped.name })}</b>}
+            {t('tv.start.again')}
+          </div>
+        )}
       </div>
     </div>
   )
 }
 
-/** Idle screen: animated, logo-free, with the track record when there is one. */
-export function TvStandby({ race }: { race: RaceState }) {
+/** Idle screen: animated, logo-free, with the track record when there is one. `silent`: the browser blocks audio. */
+export function TvStandby({ race, silent }: { race: RaceState; silent: boolean }) {
   const t = useT()
   const f = useFormat()
   const record = race.track_record
@@ -76,9 +91,43 @@ export function TvStandby({ race }: { race: RaceState }) {
             <span>{t('tv.standby.no_record')}</span>
           )}
         </div>
+        {silent && <div className="tv-standby-sound" data-testid="tv-sound-hint">{t('tv.sound.hint')}</div>}
       </div>
     </div>
   )
+}
+
+/** Time a commentary line stays: longer lines take longer to read. */
+export const CAPTION_MS = 6000
+const captionMs = (text: string) => Math.max(CAPTION_MS, 2000 + text.length * 60)
+
+/**
+ * The commentary line to show: one that arrived while this screen was open, for a few seconds,
+ * and never into the next race. Null otherwise.
+ */
+export function useCaption(): CommentaryLine | null {
+  const [line, setLine] = useState<CommentaryLine | null>(null)
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const last = (lines: CommentaryLine[]) => (lines.length ? lines[lines.length - 1] : null)
+    let seen = last(useStore.getState().commentary)?.id
+    const unsub = useStore.subscribe((s, p) => {
+      const next = last(s.commentary)
+      if (next && next.id !== seen) {
+        seen = next.id
+        setLine(next)
+        clearTimeout(timer)
+        timer = setTimeout(() => setLine(null), captionMs(next.text))
+      }
+      const newRace = s.race.race_id !== p.race.race_id || (s.race.phase === 'starting' && p.race.phase !== 'starting')
+      if (newRace) setLine(null)
+    })
+    return () => {
+      unsub()
+      clearTimeout(timer)
+    }
+  }, [])
+  return line
 }
 
 /** Typewriter reveal of `text`; instant when motion is reduced. Restarts when the text changes. */
@@ -96,12 +145,23 @@ export function useTypewriter(text: string, reduced: boolean, stepMs = 26): stri
 }
 
 /** Latest commentary line as a lower-third caption; hidden while the commentator is muted. */
-export function TvCaption({ line, muted, reduced }: { line: CommentaryLine | null; muted: boolean; reduced: boolean }) {
+export function TvCaption({
+  line,
+  muted,
+  reduced,
+  covered = false,
+}: {
+  line: CommentaryLine | null
+  muted: boolean
+  reduced: boolean
+  /** A banner is on air in the same place. */
+  covered?: boolean
+}) {
   const t = useT()
   const text = useTypewriter(line?.text ?? '', reduced)
   if (!line || muted) return null
   return (
-    <div className="tv-caption" data-testid="tv-commentary">
+    <div className="tv-caption" data-testid="tv-commentary" data-covered={covered}>
       <span className="tv-caption-tag">{t('tv.caption')}</span>
       <span key={line.id} className="tv-caption-text" data-priority={line.priority} aria-label={line.text}>
         {text}

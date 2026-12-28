@@ -13,7 +13,7 @@
     value?: string
   }
   interface State {
-    lang: 'en' | 'it'
+    lang: 'en' | 'it' | 'de'
     encryptionAvailable: boolean
     dataDir: string
     strings: Record<string, string>

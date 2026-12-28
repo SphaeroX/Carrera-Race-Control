@@ -2,13 +2,14 @@ import { describe, expect, it } from 'vitest'
 import {
   advance,
   dismiss,
+  dropKind,
   emptyQueue,
   endOf,
   enqueue,
   EXIT_MS,
   isExiting,
   MAX_QUEUE,
-  MAX_WAIT_MS,
+  maxWaitOf,
   nextWake,
   priorityOf,
   type Banner,
@@ -34,22 +35,22 @@ describe('banner queue', () => {
   })
 
   it('only starts the next banner after the active one finished its exit', () => {
-    let q = enqueue(emptyQueue, mk('a'), 0)
+    let q = enqueue(emptyQueue, mk('a', 'overtake', 1000), 0)
     q = enqueue(q, mk('b'), 10)
-    q = advance(q, 3000)
-    expect(isExiting(q.active!, 3000)).toBe(true)
+    q = advance(q, 1000)
+    expect(isExiting(q.active!, 1000)).toBe(true)
     expect(q.active?.banner.id).toBe('a')
-    q = advance(q, 3000 + EXIT_MS)
+    q = advance(q, 1000 + EXIT_MS)
     expect(q.active?.banner.id).toBe('b')
-    expect(q.active?.startedAt).toBe(3000 + EXIT_MS)
+    expect(q.active?.startedAt).toBe(1000 + EXIT_MS)
   })
 
   it('plays higher priority first, FIFO within the same priority', () => {
-    let q = enqueue(emptyQueue, mk('first'), 0)
-    q = enqueue(q, mk('pit1', 'pit_in'), 1)
-    q = enqueue(q, mk('over', 'overtake'), 2)
-    q = enqueue(q, mk('fast', 'fastest_lap'), 3)
-    q = enqueue(q, mk('pit2', 'pit_out'), 4)
+    let q = enqueue(emptyQueue, mk('first', 'pit_in', 100), 0)
+    q = enqueue(q, mk('pit1', 'pit_in', 100), 1)
+    q = enqueue(q, mk('over', 'overtake', 100), 2)
+    q = enqueue(q, mk('fast', 'fastest_lap', 100), 3)
+    q = enqueue(q, mk('pit2', 'pit_out', 100), 4)
     const order: string[] = []
     while (q.active) {
       order.push(q.active.banner.id)
@@ -69,7 +70,10 @@ describe('banner queue', () => {
   it('drops banners that waited too long', () => {
     let q = enqueue(emptyQueue, mk('a', 'overtake', 60000), 0)
     q = enqueue(q, mk('stale'), 1)
-    q = advance(q, MAX_WAIT_MS + 5)
+    q = enqueue(q, mk('fuel', 'low_fuel'), 1)
+    q = advance(q, maxWaitOf('overtake') + 5)
+    expect(q.queue.map((e) => e.banner.id)).toEqual(['fuel']) // moves on the track age faster
+    q = advance(q, maxWaitOf('low_fuel') + 5)
     expect(q.queue).toHaveLength(0)
   })
 
@@ -81,12 +85,48 @@ describe('banner queue', () => {
     expect(q.queue.some((e) => e.banner.id === 'record')).toBe(true)
   })
 
-  it('the chequered flag wipes lower priorities still waiting but waits for the active banner', () => {
+  it('the chequered flag wipes lower priorities and ends the active banner at once', () => {
     let q = enqueue(emptyQueue, mk('a', 'overtake', 60000), 0)
     q = enqueue(q, mk('b', 'pit_in'), 1)
     q = enqueue(q, mk('end', 'chequered', Infinity), 2)
-    expect(q.active?.banner.id).toBe('a')
+    expect(isExiting(q.active!, 2)).toBe(true)
     expect(q.queue.map((e) => e.banner.id)).toEqual(['end'])
+    expect(advance(q, 2 + EXIT_MS).active?.banner.id).toBe('end')
+  })
+
+  it('a control banner pre-empts and drops waiting overtakes, a normal one does not pre-empt', () => {
+    let q = enqueue(emptyQueue, mk('a', 'fastest_lap', 5000), 0)
+    q = enqueue(q, mk('over'), 1)
+    expect(isExiting(q.active!, 1)).toBe(false)
+    q = enqueue(q, mk('go', 'control'), 2)
+    expect(isExiting(q.active!, 2)).toBe(true)
+    expect(q.queue.map((e) => e.banner.id)).toEqual(['go'])
+  })
+
+  it('keeps only the newest waiting overtake and fastest lap', () => {
+    let q = enqueue(emptyQueue, mk('a', 'pit_in'), 0)
+    for (const [id, kind] of [['o1', 'overtake'], ['f1', 'fastest_lap'], ['o2', 'overtake'], ['f2', 'fastest_lap']] as const) {
+      q = enqueue(q, mk(id, kind), 1)
+    }
+    expect(q.queue.map((e) => e.banner.id)).toEqual(['o2', 'f2'])
+  })
+
+  it('drops a banner that waited and is no longer true, but shows a fresh one', () => {
+    const never = () => false
+    expect(enqueue(emptyQueue, mk('fresh'), 0, never).active?.banner.id).toBe('fresh')
+    let q = enqueue(emptyQueue, mk('a', 'pit_in', 1000), 0)
+    q = enqueue(q, mk('waits'), 1)
+    q = advance(q, 1000 + EXIT_MS, never)
+    expect(q).toEqual(emptyQueue)
+  })
+
+  it('dropKind takes a kind off the screen and out of the queue', () => {
+    let q = enqueue(emptyQueue, mk('a'), 0)
+    q = enqueue(q, mk('b'), 1)
+    q = enqueue(q, mk('p', 'pit_in'), 1)
+    q = dropKind(q, 'overtake', 10)
+    expect(isExiting(q.active!, 10)).toBe(true)
+    expect(q.queue.map((e) => e.banner.id)).toEqual(['p'])
   })
 
   it('sticky banners stay until dismissed, then exit and free the stage', () => {

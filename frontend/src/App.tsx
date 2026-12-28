@@ -1,14 +1,20 @@
 import { lazy, Suspense, useEffect } from 'react'
 import { Header } from './components/Header'
+import { SessionResultModal } from './components/event/SessionResultModal'
 import { ShortcutHelp } from './components/ShortcutHelp'
 import { Toasts } from './components/Toasts'
 import { useLanguage, useT } from './i18n/useT'
 import { api } from './lib/api'
+import { audioPlayer } from './lib/audio'
 import { connectionErrorMessage } from './lib/errors'
 import { refreshEventData } from './lib/eventData'
+import { adoptFirstRun } from './lib/firstRun'
 import { useLayoutSync } from './lib/layout'
-import { useRoute } from './lib/route'
+import { parseHash, useRoute } from './lib/route'
 import { useStore } from './lib/store'
+import { useEventSync } from './lib/useEventSync'
+import { useFuelToasts } from './lib/useFuelToasts'
+import { useIncidentToasts, useResultView } from './lib/useRaceNotices'
 import { useShortcuts } from './lib/useShortcuts'
 import { wsClient } from './lib/ws'
 import { Dashboard } from './pages/Dashboard'
@@ -33,27 +39,39 @@ export default function App() {
 
   useShortcuts()
   useLayoutSync()
+  useEventSync()
+  useResultView()
+  useIncidentToasts()
+  useFuelToasts()
 
   useEffect(() => {
     wsClient.start()
     return () => wsClient.stop()
   }, [])
 
-  // Load settings (UI language etc.) whenever the backend becomes reachable.
+  // Settings, roster and assignments: load when the backend is reachable and again on page
+  // focus, because another device may have changed them.
   useEffect(() => {
     if (ws !== 'open') return
-    api.getSettings().then(
-      (s) => useStore.getState().setSettings(s),
-      () => undefined,
-    )
-  }, [ws])
-
-  // Roster and assignments: load when the backend is reachable and again on page focus.
-  useEffect(() => {
-    if (ws !== 'open') return
-    void refreshEventData()
+    const loadSettings = () => {
+      const before = useStore.getState().settings
+      api.getSettings().then(
+        (s) => {
+          // Something newer landed meanwhile (a save, a change on another device): ask again.
+          if (useStore.getState().settings !== before) return loadSettings()
+          useStore.getState().setSettings(s)
+          adoptFirstRun(s)
+        },
+        () => undefined,
+      )
+    }
+    const load = () => {
+      void refreshEventData()
+      loadSettings()
+    }
+    load()
     const on = () => {
-      if (document.visibilityState !== 'hidden') void refreshEventData()
+      if (document.visibilityState !== 'hidden') load()
     }
     window.addEventListener('focus', on)
     document.addEventListener('visibilitychange', on)
@@ -63,13 +81,25 @@ export default function App() {
     }
   }, [ws])
 
+  // The first touch or key anywhere allows sound (browser autoplay rule).
+  useEffect(() => {
+    const on = () => void audioPlayer.unlock()
+    window.addEventListener('pointerdown', on, { once: true })
+    window.addEventListener('keydown', on, { once: true })
+    return () => {
+      window.removeEventListener('pointerdown', on)
+      window.removeEventListener('keydown', on)
+    }
+  }, [])
+
   useEffect(() => {
     document.documentElement.lang = language
   }, [language])
 
-  // Surface connection errors as toasts as well as in the connection bar.
+  // Connection errors as toasts, except where the dashboard explains them in place.
   useEffect(() => {
     if (conn.status !== 'error') return
+    if (parseHash(window.location.hash).name === 'dashboard' && useStore.getState().race.phase === 'idle') return
     const msg = connectionErrorMessage(conn, t)
     if (msg) useStore.getState().pushToast(msg)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -94,7 +124,8 @@ export default function App() {
           {route.name === 'camera' && <CameraPage />}
         </Suspense>
       </main>
-      <Toasts />
+      {route.name !== 'tv' && <SessionResultModal />}
+      <Toasts errorsOnly={route.name === 'tv'} />
       <ShortcutHelp />
     </div>
   )

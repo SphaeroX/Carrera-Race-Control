@@ -17,7 +17,7 @@ from string import Formatter
 from types import ModuleType
 from typing import Any
 
-from app.commentary import speech, templates_en, templates_it
+from app.commentary import speech, templates_de, templates_en, templates_it
 from app.race.models import (
     BestLap,
     CarConfig,
@@ -26,6 +26,7 @@ from app.race.models import (
     CommentaryPriority,
     DriverAssigned,
     FalseStart,
+    FinishingStarted,
     Idle,
     IncidentCleared,
     IncidentStarted,
@@ -38,6 +39,7 @@ from app.race.models import (
     RaceEvent,
     RaceFinished,
     RaceMode,
+    RacePhase,
     RaceStarted,
     RaceState,
     SectorCompleted,
@@ -47,7 +49,11 @@ from app.race.models import (
     Verbosity,
 )
 
-LANGUAGES: dict[str, ModuleType] = {"it": templates_it, "en": templates_en}
+LANGUAGES: dict[str, ModuleType] = {
+    "it": templates_it,
+    "en": templates_en,
+    "de": templates_de,
+}
 DEFAULT_LANGUAGE = "it"
 
 # NORMAL verbosity: the leader's routine lap is commented every N laps.
@@ -118,6 +124,12 @@ def _car_state(state: RaceState, address: int) -> CarState | None:
     return next((c for c in state.cars if c.address == address), None)
 
 
+def _ranks_by_best_lap(state: RaceState) -> bool:
+    """Practice, free run and qualifying: P1 is the fastest car, not the one in front."""
+    session = state.session is not None and state.session.kind is not SessionKind.RACE
+    return session or state.free_run or state.config.mode is RaceMode.PRACTICE
+
+
 def candidates(
     event: RaceEvent,
     state: RaceState,
@@ -145,15 +157,9 @@ def candidates(
         if not event.free_run:  # nobody pressed START: no "and they're off"
             specs.append(("race_started", prio.HIGH, {}, {"mode": event.mode.value}, None))
     elif isinstance(event, RaceFinished):
-        winner = event.winner if event.winner is not None else next(iter(event.order), None)
-        # During an event the session_finished line that follows announces the result.
-        if winner is not None and state.session is None:
-            fields = {"winner": name(winner)}
-            facts: dict[str, Any] = {"winner": name(winner)}
-            if len(event.order) > 1:
-                fields["second"] = name(event.order[1])
-                facts["second"] = name(event.order[1])
-            specs.append(("race_finished", prio.HIGH, fields, facts, winner))
+        specs.extend(_race_finished_specs(event, state, name))
+    elif isinstance(event, FinishingStarted):
+        specs.extend(_finishing_specs(event, state, name))
     elif isinstance(event, BestLap):
         car = _car_state(state, event.address)
         leader = car is not None and car.position == 1
@@ -181,10 +187,8 @@ def candidates(
         level = prio.HIGH if event.previous_ms is not None else prio.NORMAL
         specs.append(("track_record", level, fields, facts, event.address))
     elif isinstance(event, PositionChange):
-        # In qualifying the order comes from best laps, nobody passes anybody on track: the
-        # best_lap line already tells the story.
-        qualifying = state.session is not None and state.session.kind is SessionKind.QUALIFYING
-        if event.new_position < event.old_position and not qualifying:
+        # Ranked by best lap nobody passes anybody on track: best_lap already tells the story.
+        if event.new_position < event.old_position and not _ranks_by_best_lap(state):
             fields = {
                 "name": name(event.address),
                 "position": speech.say_position(event.new_position, lang),
@@ -258,6 +262,46 @@ def candidates(
     return result
 
 
+def _race_finished_specs(
+    event: RaceFinished, state: RaceState, name: Callable[[int], str]
+) -> list[_Spec]:
+    """The flag: a winner, a stopped race, or the fastest driver of a practice / free run."""
+    winner = event.winner
+    level = CommentaryPriority.HIGH
+    if event.aborted:
+        if winner is None:
+            return [("race_stopped", level, {}, {"stopped_early": True}, None)]
+        facts = {"stopped_early": True, "leader": name(winner)}
+        return [("race_stopped", level, {"winner": name(winner)}, facts, winner)]
+    # During an event the session_finished line that follows announces the result.
+    if winner is None or state.session is not None:
+        return []
+    fields = {"winner": name(winner)}
+    if state.free_run or state.config.mode is RaceMode.PRACTICE:
+        return [("practice_finished", level, fields, {"fastest": name(winner)}, winner)]
+    facts = {"winner": name(winner)}
+    if len(event.order) > 1:
+        fields["second"] = facts["second"] = name(event.order[1])
+    return [("race_finished", level, fields, facts, winner)]
+
+
+def _finishing_specs(
+    event: FinishingStarted, state: RaceState, name: Callable[[int], str]
+) -> list[_Spec]:
+    """One line for the run to the flag: everybody completes the lap they are on."""
+    level = CommentaryPriority.HIGH
+    facts: dict[str, Any] = {"finish_your_lap": True}
+    if event.mode is RaceMode.TIMED:
+        return [("finishing_time_up", level, {}, {**facts, "time_is_up": True}, None)]
+    if _ranks_by_best_lap(state):  # by laps: the first car home is not the fastest one
+        return [("finishing_last_lap", level, {}, facts, None)]
+    if event.leader is None:
+        return [("finishing_leader_home", level, {}, facts, None)]
+    fields = {"winner": name(event.leader)}
+    facts["leader_has_finished"] = name(event.leader)
+    return [("finishing_leader_home", level, fields, facts, event.leader)]
+
+
 def _false_start_specs(event: FalseStart, lang: str, name: Callable[[int], str]) -> list[_Spec]:
     """One HIGH line per false start, by action; ``ignore`` is silent."""
     if event.action == "ignore":
@@ -317,15 +361,20 @@ def _session_specs(
     event: SessionFinished, state: RaceState, name: Callable[[int], str]
 ) -> list[_Spec]:
     """End of an event session: the winner (qualifying: pole position)."""
-    if not event.order:
+    if not event.order or state.aborted:  # stopped early: race_stopped said it
         return []
     winner = event.order[0]
+    car = _car_state(state, winner)
+    done = car and (car.laps if event.kind is SessionKind.RACE else car.best_lap_ms)
+    if not done:  # nobody completed a (valid) lap: nobody wins
+        return []
     key = {
         SessionKind.QUALIFYING: "qualifying_finished",
         SessionKind.PRACTICE: "practice_finished",
     }.get(event.kind, "session_finished")
     fields = {"winner": name(winner)}
-    facts: dict[str, Any] = {"session_kind": event.kind.value, "winner": name(winner)}
+    title = "fastest" if event.kind is SessionKind.PRACTICE else "winner"
+    facts: dict[str, Any] = {"session_kind": event.kind.value, title: name(winner)}
     if event.kind is SessionKind.QUALIFYING:
         facts["pole_position"] = name(winner)
     if len(event.order) > 1:
@@ -345,10 +394,12 @@ def _lap_specs(
     lang: str,
     name: Callable[[int], str],
 ) -> list[_Spec]:
-    if not event.valid:
+    # From the end of the time / the leader's last lap on, the flag is the story.
+    if not event.valid or state.finishing or state.phase is RacePhase.FINISHED:
         return []
     prio = CommentaryPriority
     is_leader = event.position == 1
+    by_best_lap = _ranks_by_best_lap(state)
     fields = {
         "name": name(event.address),
         "lap_time": speech.say_lap_time(event.lap_ms, lang),
@@ -358,6 +409,7 @@ def _lap_specs(
     cfg = state.config
     if (
         is_leader
+        and not by_best_lap
         and cfg.mode == RaceMode.LAPS
         and cfg.target_laps > 1
         and event.lap_number == cfg.target_laps - 1
@@ -367,6 +419,8 @@ def _lap_specs(
         every_lap = verbosity == Verbosity.HIGH
         periodic = verbosity == Verbosity.NORMAL and event.lap_number % LEADER_LAP_EVERY_N == 0
         if every_lap or periodic:
+            if by_best_lap:  # the fastest car, it "leads" nothing on track
+                return [("lap_completed", prio.LOW, fields, facts, event.address)]
             return [("leader_lap", prio.LOW, fields, {**facts, "leader": True}, event.address)]
         return []
     if verbosity == Verbosity.HIGH and event.lap_number % 2 == 0:

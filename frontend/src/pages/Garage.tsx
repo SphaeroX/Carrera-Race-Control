@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { CarLogo } from '../components/CarLogo'
-import { ControllerFields, ControllerSummary } from '../components/ControllerFields'
+import { CarsSection } from '../components/CarsSection'
+import { ControllerSummary } from '../components/ControllerFields'
+import { LogosSection } from '../components/LogosSection'
 import { Modal } from '../components/Modal'
 import { PairingWizard } from '../components/PairingWizard'
 import { useFormat, useT } from '../i18n/useT'
@@ -8,14 +10,13 @@ import { api } from '../lib/api'
 import {
   controllerBadge,
   controllerErrorMessage,
-  sameController,
+  isEmptyController,
   useControllerStatuses,
   type ControllerBadge,
 } from '../lib/controller'
-import { guarded, notifyError } from '../lib/errors'
-import { applyCarPatches, saveSettings } from '../lib/settingsSave'
+import { notifyError } from '../lib/errors'
 import { useStore } from '../lib/store'
-import type { CarConfig, ControllerSettings, ControllerStatus, GarageCar } from '../lib/types'
+import type { CarConfig, ControllerStatus, GarageCar } from '../lib/types'
 import { driverLabel } from '../lib/drivers'
 
 const btn = 'min-h-11 rounded-md border border-line bg-panel-2 px-4 text-sm font-bold uppercase tracking-wide hover:border-go'
@@ -40,37 +41,23 @@ function StatusBadge({ status }: { status: ControllerStatus | undefined }) {
   )
 }
 
-function EditSettingsModal({ car, onClose, onSaved }: { car: CarConfig; onClose: () => void; onSaved: () => void }) {
+/** Everything about one car: name, colour, logo and controller values (saved while typing). */
+function EditCarModal({ car, onClose }: { car: CarConfig; onClose: () => void }) {
   const t = useT()
-  const [ctl, setCtl] = useState<ControllerSettings>(car.controller)
-  const [saving, setSaving] = useState(false)
-  const save = async () => {
-    setSaving(true)
-    const res = await guarded(() => saveSettings((s) => applyCarPatches(s, { [car.address]: { controller: ctl } })))
-    setSaving(false)
-    if (res !== undefined) {
-      onSaved()
-      onClose()
-    }
-  }
   return (
-    <Modal label={t('garage.edit_title', { name: car.name })} onClose={onClose} width="max-w-2xl">
-      <h2 className="mb-3 text-lg font-black uppercase tracking-widest">{t('garage.edit_title', { name: car.name })}</h2>
-      <ControllerFields value={ctl} onChange={setCtl} mode="car" testId="garage-ctl" presets />
-      <div className="mt-4 flex gap-2">
+    <Modal label={t('gar.edit_title', { n: car.address + 1 })} onClose={onClose} width="max-w-2xl">
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <h2 className="text-lg font-black uppercase tracking-widest">{t('gar.edit_title', { n: car.address + 1 })}</h2>
         <button
           type="button"
-          disabled={saving || sameController(ctl, car.controller)}
-          data-testid="garage-ctl-save"
-          className="min-h-11 rounded-md border border-go bg-go/20 px-5 text-sm font-bold uppercase tracking-wide disabled:opacity-50"
-          onClick={() => void save()}
+          data-testid="garage-edit-done"
+          className="min-h-11 rounded-md border border-go bg-go/20 px-5 text-sm font-bold uppercase tracking-wide"
+          onClick={onClose}
         >
-          {t('settings.save')}
-        </button>
-        <button type="button" className={btn} onClick={onClose}>
-          {t('common.cancel')}
+          {t('gar.done')}
         </button>
       </div>
+      <CarsSection cars={[car]} />
     </Modal>
   )
 }
@@ -151,13 +138,13 @@ function CarCard({
           <ControllerSummary value={shown} className="text-sm" />
           {driver && (
             <span className="text-xs text-dim" data-testid="garage-driver">
-              {t('garage.driver_profile', { name: driverLabel(driver) })}
+              {t(isEmptyController(driver.controller) ? 'gar.driver' : 'garage.driver_profile', { name: driverLabel(driver) })}
             </span>
           )}
         </div>
         <div className="flex flex-wrap gap-2">
           <button type="button" data-testid="garage-edit" className={btn} onClick={onEdit}>
-            {t('garage.edit')}
+            {t('gar.edit')}
           </button>
           <button type="button" data-testid="garage-pair" className={btn} onClick={onPair}>
             {t('pair.pair')}
@@ -256,11 +243,12 @@ export function Garage() {
           />
         ))}
       </ul>
+      <LogosSection />
       {editingCar && (
-        <EditSettingsModal
+        <EditCarModal
           car={editingCar}
-          onClose={() => setEditing(null)}
-          onSaved={() => {
+          onClose={() => {
+            setEditing(null)
             void reload()
             void reloadStatuses()
           }}

@@ -17,6 +17,20 @@ Design notes
 * **Phases.** ``prepare()`` -> STARTING; the engine goes RUNNING when it sees ``Status.start``
   reach 0 or 7 after having been 1..6. Timers in STARTING/IDLE/FINISHED are ignored. Laps keep
   counting (and events keep flowing) while PAUSED: in Carrera the pace car does not stop timing.
+  A stop or reset in STARTING goes back to IDLE without a ``RaceFinished``. The race clock
+  stands still once the race is FINISHED, and ``config`` stays the one that race was run with:
+  the next race's config (:meth:`set_idle_config`) is held separately until prepare / reset.
+* **Pauses.** A pause has reasons (``pace_car``, ``link``, ``cu_halt``) that are set and cleared
+  independently; the race runs again when none is left. The race clock keeps running, because
+  laps, chart and map live on it; *active* time is the race clock without the pauses and drives
+  the end of a TIMED race, ``remaining_ms`` and the finish grace. A lap that overlaps a pause
+  counts but is not valid, and nothing is learned or recorded from such a sector. ``cu_halt``:
+  START pressed on the CU while RUNNING, seen as an observed light 0 -> 1..6 (an assumption, not
+  verified on the real CU); light 0 or 7 resumes the race.
+* **Cancelled countdown.** After a stop / reset at lights 2..6 the CU counts on by itself: its
+  lights are ignored until it reports 0, 7, 8 or 9. A light 1 that was showing is ignored as
+  long as it stays. ``pressed=True`` says that the app has just sent START: the lights this
+  press brings up within ``PRESS_SETTLE_S`` belong to the cancelled countdown too.
 * **Cars in the state.** Every configured car with address 0..5 (placed or not), plus any car
   that has crossed the line (e.g. a configured pace-car address 6/7 or an unconfigured one).
   Timers from addresses 6/7 are ignored unless that address is configured in ``cars``.
@@ -26,12 +40,16 @@ Design notes
   the old record), even on a car's first valid lap; only the very first valid lap of the whole
   race is silent. Personal-best events (``overall=False``) are emitted only when a lap improves
   an existing personal best, so a car's first lap never produces one.
-* **Finishing.** LAPS: when the leader completes ``target_laps`` the race enters a "finishing"
-  state; every other car is marked ``finished`` on its next crossing (that lap is counted).
-  TIMED: finishing starts at the first crossing after the duration (or at ``tick`` past it).
+* **Finishing.** LAPS: when a car completes ``target_laps`` the race enters a "finishing"
+  state. TIMED: finishing starts when the active time reaches the duration, seen at a crossing
+  or at ``tick``. Every car is marked ``finished`` on its next crossing at or after that moment
+  *in CU time* (that lap is counted); a crossing from before it, delivered late, is an ordinary
+  lap. ``FinishingStarted`` is emitted once, unless the same crossing closes the race.
   ``RaceFinished`` fires when every car that has crossed the line is finished, or after a grace
-  time of 1.25x the slowest personal best lap (``max_lap_ms`` if none) has passed.
-  PRACTICE never finishes by itself.
+  time of 2x the slowest typical (median) lap of the cars still out, at least 10 s and at most
+  ``max_lap_ms``. The grace never runs out while PAUSED. PRACTICE never finishes by itself.
+  A stop before the finishing state of a LAPS / TIMED race is ``aborted``: no missed pit stop
+  penalties. Nobody wins without a completed lap.
 * **Free run.** :meth:`begin_free_run` (called by the controller when a car crosses the line in
   IDLE) times laps as an open-ended PRACTICE without a start sequence: phase RUNNING with
   ``free_run`` set. A START on the CU replaces it with the idle config's race. No overdue
@@ -55,21 +73,36 @@ Design notes
   Overall-best flags follow the BestLap rule: ``overall_best`` only when an existing race best
   of that sector is beaten (the very first split of a sector is silent); ``personal_best`` only
   when an existing personal best is beaten without being an overall best.
-* **Ranking.** Laps desc, then ``total_time_ms + penalty_ms`` (time penalties count in the
-  live standings, the gaps and the ``RaceFinished`` order). In a qualifying session
-  (:meth:`RaceEngine.set_session_rules`) cars are ranked by best valid lap asc, cars without
-  one after them (by laps / time); the gaps are then best-lap deltas.
+* **Ranking.** PRACTICE, free run and every event session that is not a race (``by_best_lap`` of
+  :meth:`RaceEngine.set_session_rules`): best
+  valid lap asc, cars without one after them (by laps / time); gaps are best-lap deltas and no
+  ``PositionChange`` is emitted. Races keep a running order: the car that completes a lap (or
+  gets a penalty) moves past a neighbour when it is ahead of it. Two cars are compared at the
+  last lap both completed (crossing time plus ``penalty_ms``), unless one is a lap down or has
+  completed a lap the other can no longer complete earlier. Without penalties this is exactly
+  "laps desc, last crossing asc". A gap is a time at that last common lap, or whole laps for a
+  car that is really lapped; it is None while unknown (the car ahead got past since that lap).
+  ``PositionChange`` is emitted at a lap that changes the order, not for places lost to a
+  penalty. Final order: cars with the same laps by time plus penalty. A car with fewer laps
+  only gets past one with a bigger penalty, when the difference, converted into laps at the
+  average lap of the whole field, makes up for the laps. Final gaps count completed laps.
 * **False start.** The CU aborts the sequence by itself (``Status.start`` 8/9) and does not say
   which car jumped. A start/finish crossing while STARTING with lights 2..6 marks the first
   such car as the candidate (light 1 = cars being placed, ignored). On the transition into 8/9
-  the session's :class:`FalseStartRule` decides: ``ignore`` nothing; ``warn`` a ``FalseStart``
-  event; ``penalty`` adds ``penalty_s`` to the candidate's ``penalty_ms`` (a ``warn`` event
-  without address when there is no candidate); ``restart`` an event (the controller presses
-  START again). Without session rules (no event running) false starts emit nothing.
+  the session's :class:`FalseStartRule` decides (``warn`` without one): ``ignore`` no event;
+  ``warn`` a ``FalseStart`` event; ``penalty`` adds ``penalty_s`` to the candidate's
+  ``penalty_ms`` (a ``warn`` event without address when there is no candidate); ``restart``
+  an event (the controller presses START again). ``start_aborted`` / ``jumped_address`` stay
+  in the state until the next countdown light (2..6) or start; :meth:`rearm` starts over and
+  keeps the penalties.
+* **Overdue cars.** Once a second car is in the race, a car is only flagged when another one
+  crossed a sensor after the late car should have come round: cars that were all halted
+  together are never flagged. On a stretch the car has not driven yet it is measured against
+  1.5x the slowest estimate of the others.
 * **Segment learning.** Per car, ``segment_estimates["a>b"]`` (sensors in driving order, line =
   1, the last one wrapping to the line; with no Check Lanes just ``"1>1"``, the full lap) is an
   EWMA (alpha 0.3) of valid segment times, seeded by the first one. Segments longer than 1.8x
-  the current estimate (crash) and segments that included a pit stop are not learned.
+  the current estimate (crash) and segments that included a pit stop or a pause are not learned.
 """
 
 from __future__ import annotations
@@ -78,6 +111,7 @@ import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from statistics import median
 from typing import Literal
 
 from app.race.models import (
@@ -88,6 +122,7 @@ from app.race.models import (
     Crossing,
     FalseStart,
     FalseStartRule,
+    FinishingStarted,
     FuelStrategy,
     Idle,
     Incident,
@@ -128,6 +163,17 @@ PIT_CONFIRM_FRAMES = 2
 SENSOR_DEBOUNCE_MS = 300
 SEGMENT_ALPHA = 0.3
 SEGMENT_OUTLIER_FACTOR = 1.8
+# Lights that show up this soon after our own START press were caused by it.
+PRESS_SETTLE_S = 2.0
+# Finish grace: this multiple of the slowest typical lap still out, but never shorter than MIN.
+GRACE_FACTOR = 2.0
+GRACE_MIN_MS = 10_000
+# Overdue cars: another car must have crossed this much (x expected time) after the late one.
+LIVE_TRACK_FACTOR = 1.2
+BORROWED_ESTIMATE_FACTOR = 1.5
+
+PauseReason = Literal["pace_car", "link", "cu_halt"]
+_PAUSE_REASONS: tuple[PauseReason, ...] = ("link", "cu_halt", "pace_car")  # shown first to last
 
 
 @dataclass
@@ -141,6 +187,7 @@ class _Car:
     valid_count: int = 0
     lap_times: list[int] = field(default_factory=list)
     total_time_ms: int | None = None
+    line_ms: list[int] = field(default_factory=list)  # race time of the start pass, lap 1, ...
     fuel: int | None = None
     in_pit: bool = False
     pit_entered_ms: int = 0
@@ -196,13 +243,15 @@ class RaceEngine:
         self.race_id: int | None = None
         self._configs: dict[int, CarConfig] = {c.address: c for c in cars}
         self._phase = RacePhase.IDLE
-        # Light level (1..6) that was showing when the race was stopped / reset: a CU that keeps
-        # reporting it has not been pressed again, so it must not auto-prepare a new race.
+        # Light 1 was showing when the race was stopped / reset: a CU that keeps reporting it
+        # has not been pressed again, so it must not auto-prepare a new race.
         self._stale_light: int | None = None
-        self._idle_config = self.config  # config to go back to after a free run
+        self._cancelled_sequence = False  # ignore the rest of a countdown that was stopped
+        self._press_until: float | None = None  # host clock: our last START may still show up
+        self._idle_config = self.config  # config of the next race
         self._declared: list[int] = []
         # Session rules (event mode): kept across races until changed by the controller.
-        self._qualifying = False
+        self._by_best_lap = False
         self._false_start_rule: FalseStartRule | None = None
         self._next_rules: tuple[bool, FalseStartRule | None] = (False, None)
         self._reset_runtime()
@@ -229,7 +278,16 @@ class RaceEngine:
         self._last_crossing_ms = 0
         self._idle_emitted = False
         self._finishing = False
-        self._finish_started_ms = 0
+        self._finish_started_ms = 0  # race clock (CU time) of the end of the race time / flag
+        self._grace_ms = 0
+        self._aborted = False
+        self._start_aborted = False
+        self._jumped: int | None = None
+        self._pause_reasons: set[PauseReason] = set()
+        self._pauses: list[tuple[int, int | None]] = []  # race clock (from, to); None = open
+        self._zero_seen = False  # the last Status of the running race showed light 0
+        self._ranking: list[int] = []  # running order of a race (addresses that have crossed)
+        self._ranking_ms = 0  # latest line crossing the running order knows about
         self._seen_sensors: set[int] = set()
         self._best_sec: dict[int, int] = {}  # closing sensor -> overall best split
         self._order: list[int] = []
@@ -285,7 +343,7 @@ class RaceEngine:
                 car.seg_est.pop(seg, None)
 
     def set_session_rules(
-        self, *, qualifying: bool = False, false_start: FalseStartRule | None = None
+        self, *, by_best_lap: bool = False, false_start: FalseStartRule | None = None
     ) -> None:
         """Ranking and false start accounting of the event session (defaults: no event).
 
@@ -293,16 +351,16 @@ class RaceEngine:
         pressed on the CU) or :meth:`reset`, right away while IDLE: a race in progress or a
         finished one keeps the rules it ran with (its final order does not change).
         """
-        self._next_rules = (qualifying, false_start)
+        self._next_rules = (by_best_lap, false_start)
         if self._phase is RacePhase.IDLE:
             self._apply_rules()
 
     def _apply_rules(self) -> None:
-        self._qualifying, self._false_start_rule = self._next_rules
+        self._by_best_lap, self._false_start_rule = self._next_rules
 
     @property
-    def qualifying(self) -> bool:
-        return self._qualifying
+    def by_best_lap(self) -> bool:
+        return self._by_best_lap
 
     @property
     def false_start_rule(self) -> FalseStartRule | None:
@@ -312,9 +370,28 @@ class RaceEngine:
         """Arm a new race (phase STARTING) and clear all race data."""
         self.config = config
         self._stale_light = None
+        self._cancelled_sequence = False
+        self._press_until = None
         self._apply_rules()
         self._reset_runtime()
         self._phase = RacePhase.STARTING
+
+    def rearm(self) -> bool:
+        """Start over after a false start (the caller presses START again).
+
+        Same race, same config, and the penalties of the false start stay. Returns False (and
+        does nothing) unless the CU aborted the countdown (``RaceState.start_aborted``).
+        """
+        if self._phase is not RacePhase.STARTING or not self._start_aborted:
+            return False
+        self._clear_false_start()
+        self._sequence_seen = False
+        return True
+
+    def _clear_false_start(self) -> None:
+        self._start_aborted = False
+        self._jumped = None
+        self._jump_candidate = None
 
     @property
     def free_run(self) -> bool:
@@ -327,13 +404,12 @@ class RaceEngine:
 
     def begin_free_run(self) -> list[RaceEvent]:
         """Start timing without a start sequence (only from IDLE, see the module docstring)."""
-        if self._phase is not RacePhase.IDLE:
+        if self._phase is not RacePhase.IDLE or self.start_ignored:
             return []
         light, fuel, pit = self._start_light, self._fuel_mode, self._pit_lane
         self._reset_runtime()
         self._start_light, self._fuel_mode, self._pit_lane = light, fuel, pit
-        self._idle_config = self.config
-        self.config = self._free_config(self.config)
+        self.config = self._free_config(self._idle_config)
         self._free_run = True
         return self._begin_running()
 
@@ -343,20 +419,60 @@ class RaceEngine:
         return self._phase is RacePhase.STARTING and not self._sequence_seen
 
     def set_idle_config(self, config: RaceConfig) -> None:
-        """The config of the next race; a free run in progress takes over its limits."""
+        """The config of the next race; a free run in progress takes over its limits.
+
+        A race that is on or finished keeps its own config until prepare / reset.
+        """
+        self._idle_config = config
         if self._free_run:
-            self._idle_config = config
             self.config = self._free_config(config)
-        else:
+        elif self._phase is RacePhase.IDLE:
             self.config = config
 
-    def reset(self) -> None:
-        if self._free_run:
-            self.config = self._idle_config
+    def reset(self, *, pressed: bool = False) -> None:
+        """Back to IDLE without any event; also the way to abandon a start.
+
+        ``pressed``: the app has just sent START, see the module docstring.
+        """
+        self.config = self._idle_config
         self._apply_rules()
-        self._remember_light()
+        self._cancel_lights(pressed)
         self._reset_runtime()
         self._phase = RacePhase.IDLE
+
+    @property
+    def start_ignored(self) -> bool:
+        """The CU may still be counting down a start that was stopped or reset."""
+        return self._cancelled_sequence or (
+            self._press_until is not None and self._clock() <= self._press_until
+        )
+
+    def _cancel_lights(self, pressed: bool) -> None:
+        """Remember what the CU is showing, so that it does not start a race by itself.
+
+        Only ever adds: a reset right after a stop must not forget what the stop noted.
+        """
+        if 2 <= self._start_light <= 6:
+            self._cancelled_sequence = True
+        elif self._start_light == 1:
+            self._stale_light = 1
+        if pressed:
+            self._press_until = self._clock() + PRESS_SETTLE_S
+
+    def _start_pressed_on_cu(self, light: int) -> bool:
+        """Is this light a START press on the CU, not the rest of a countdown we gave up?"""
+        if self._cancelled_sequence and not 1 <= light <= 6:
+            self._cancelled_sequence = False
+        if self._stale_light is not None and light != self._stale_light:
+            self._stale_light = None  # the CU's light changed: levels count again
+        if self._press_until is not None:
+            if self._clock() > self._press_until:
+                self._press_until = None
+            elif light == 1:
+                self._stale_light = 1  # our own press armed the CU
+            elif 2 <= light <= 6:
+                self._cancelled_sequence = True
+        return 1 <= light <= 6 and self._stale_light is None and not self._cancelled_sequence
 
     def resync_clock(self) -> None:
         """The link to the CU was re-established: verify its timestamp domain on the next Timer.
@@ -367,6 +483,11 @@ class RaceEngine:
         car's next crossing only sets a new reference (no lap). See :meth:`_check_resync`.
         """
         self._pending_resync = True
+        self._cancelled_sequence = False
+        self._press_until = None
+        self._zero_seen = False
+        if self._phase is RacePhase.STARTING:
+            self._start_light = 0  # unknown: a 0 seen now does not mean "START taken back"
         if self._emitting():  # the silence of the link is not a stalled car
             self._advance_clock()
             self._restart_watch()
@@ -382,27 +503,68 @@ class RaceEngine:
         if self._phase in (RacePhase.RUNNING, RacePhase.PAUSED):
             return []
         if self._phase in (RacePhase.IDLE, RacePhase.FINISHED):
-            self.prepare(self.config)
+            self.prepare(self._idle_config)
         return self._begin_running()
 
-    def set_paused(self, paused: bool) -> list[RaceEvent]:
-        """The controller tells us it toggled the pace car (Status has no pace-car flag)."""
-        if paused and self._phase is RacePhase.RUNNING:
-            self._phase = RacePhase.PAUSED
-        elif not paused and self._phase is RacePhase.PAUSED:
-            self._phase = RacePhase.RUNNING
-            self._advance_clock()
-            self._restart_watch()  # cars were held by the pace car: watch them from now
+    def set_paused(self, paused: bool, reason: PauseReason = "pace_car") -> list[RaceEvent]:
+        """Set or clear one reason to pause; the race runs again when no reason is left.
+
+        ``pace_car``: the controller toggled the pace car (Status has no pace-car flag);
+        ``link``: the track was disconnected.
+        """
+        if not self._emitting():
+            return []
+        if paused:
+            self._pause_reasons.add(reason)
+            if self._phase is RacePhase.RUNNING:
+                self._advance_clock()
+                self._phase = RacePhase.PAUSED
+                self._pauses.append((self._race_ms, None))
+        elif self._phase is RacePhase.PAUSED:
+            self._pause_reasons.discard(reason)
+            if not self._pause_reasons:
+                self._advance_clock()
+                self._phase = RacePhase.RUNNING
+                self._pauses[-1] = (self._pauses[-1][0], self._race_ms)
+                self._last_crossing_ms = self._race_ms  # the pause was not idle time
+                self._restart_watch()  # cars were held: watch them from now
         return []
 
-    def _remember_light(self) -> None:
-        self._stale_light = self._start_light if 1 <= self._start_light <= 6 else None
+    @property
+    def pause_reason(self) -> PauseReason | None:
+        if self._phase is not RacePhase.PAUSED:
+            return None
+        return next((r for r in _PAUSE_REASONS if r in self._pause_reasons), None)
 
-    def stop(self) -> list[RaceEvent]:
+    def _paused_ms(self, until: int) -> int:
+        """Paused time on the race clock before ``until``."""
+        return sum(
+            max(0, (until if end is None else min(end, until)) - start)
+            for start, end in self._pauses
+        )
+
+    def _active_ms(self, at: int) -> int:
+        """Race time without the pauses: the clock of a TIMED race."""
+        return at - self._paused_ms(at)
+
+    def _overlaps_pause(self, start: int, end: int) -> bool:
+        return any(a < end and (b is None or b > start) for a, b in self._pauses)
+
+    def stop(self, *, pressed: bool = False) -> list[RaceEvent]:
+        """End the race. In STARTING there is none yet: like :meth:`reset`, without events."""
         if self._phase in (RacePhase.IDLE, RacePhase.FINISHED):
             return []
-        self._remember_light()
-        return self._finish_race()
+        if self._phase is RacePhase.STARTING:
+            self.reset(pressed=pressed)
+            return []
+        self._cancel_lights(pressed)
+        self._advance_clock()
+        regular = (
+            self.config.mode is RaceMode.PRACTICE
+            or self._finishing
+            or self._time_is_up(self._race_ms)
+        )
+        return self._finish_race(aborted=not regular)
 
     @property
     def phase(self) -> RacePhase:
@@ -410,7 +572,7 @@ class RaceEngine:
 
     def _begin_running(self) -> list[RaceEvent]:
         self._phase = RacePhase.RUNNING
-        self._jump_candidate = None
+        self._clear_false_start()
         self._go_host = self._clock()
         self._race_ms = 0
         self._sync_race_ms = 0
@@ -481,32 +643,154 @@ class RaceEngine:
 
     # ------------------------------------------------------------------ state
 
+    @property
+    def _ranks_by_best_lap(self) -> bool:
+        return self._by_best_lap or self.config.mode is RaceMode.PRACTICE
+
     def _standings(self) -> list[_Car]:
-        placed = [c for c in self._cars.values() if c.crossed]
-        if self._qualifying:
-            # Best valid lap asc; cars without one after them, by the race order.
-            placed.sort(
-                key=lambda c: (
-                    c.best_lap_ms is None,
-                    c.best_lap_ms or 0,
-                    -c.laps,
-                    c.ranked_time_ms,
-                    c.address,
+        if not self._ranks_by_best_lap:
+            return [self._cars[a] for a in self._ranking]
+        # Best valid lap asc; cars without one after them, by laps and time.
+        return sorted(
+            (c for c in self._cars.values() if c.crossed),
+            key=lambda c: (
+                c.best_lap_ms is None,
+                c.best_lap_ms or 0,
+                -c.laps,
+                c.ranked_time_ms,
+                c.address,
+            ),
+        )
+
+    @staticmethod
+    def _laps_down(car: _Car, other: _Car) -> int:
+        """Whole laps ``car`` is behind ``other`` on the track.
+
+        A lap that ``other`` completed after ``car``'s last crossing is the one ``car`` is still
+        driving, so it does not count yet.
+        """
+        laps = other.laps - car.laps
+        if laps > 0 and other.line_ms[-1] > car.line_ms[-1]:
+            laps -= 1
+        return max(0, laps)
+
+    def _is_ahead(self, car: _Car, other: _Car) -> bool:
+        """Is ``car`` ahead of ``other`` in a race (see "Ranking" in the module docstring)?"""
+        if car.laps < other.laps:
+            return not self._is_ahead(other, car)
+        common = other.laps
+        if car.laps > common:
+            if self._laps_down(other, car) > 0:
+                return True
+            # ``other`` has not completed the next lap by now, so it can only be later there.
+            if car.line_ms[common + 1] + car.penalty_ms <= self._ranking_ms + other.penalty_ms:
+                return True
+        mine = (car.line_ms[common] + car.penalty_ms, car.address)
+        return mine < (other.line_ms[common] + other.penalty_ms, other.address)
+
+    def _rerank(self, car: _Car) -> None:
+        """Move ``car`` to its place in the running order, past one neighbour at a time."""
+        order = self._ranking
+        if car.address not in order:
+            order.append(car.address)
+        i = order.index(car.address)
+        while i > 0 and self._is_ahead(car, self._cars[order[i - 1]]):
+            order[i - 1], order[i] = order[i], order[i - 1]
+            i -= 1
+        while i + 1 < len(order) and self._is_ahead(self._cars[order[i + 1]], car):
+            order[i], order[i + 1] = order[i + 1], order[i]
+            i += 1
+
+    def _line_crossed(self, car: _Car, race_t: int) -> None:
+        """The start pass or a completed lap (``car.laps`` is up to date)."""
+        car.total_time_ms = race_t
+        car.line_ms.append(race_t)
+        self._ranking_ms = max(self._ranking_ms, race_t)
+        self._rerank(car)
+
+    def _add_penalty(self, car: _Car, penalty_ms: int) -> None:
+        car.penalty_ms += penalty_ms
+        if car.crossed:
+            self._rerank(car)
+
+    def _position_changes(self, old: list[int], race_t: int) -> list[RaceEvent]:
+        """One event per car that gained places since the order ``old``."""
+        if self._ranks_by_best_lap or old == self._ranking:
+            return []
+        before = {a: i + 1 for i, a in enumerate(old)}
+        events: list[RaceEvent] = []
+        for index, address in enumerate(self._ranking):
+            was = before[address]
+            if index + 1 >= was:
+                continue
+            passed = next((a for a in self._ranking[index + 1 :] if before[a] < was), None)
+            events.append(
+                PositionChange(
+                    address=address,
+                    old_position=was,
+                    new_position=index + 1,
+                    passed_address=passed,
+                    race_time_ms=race_t,
                 )
             )
-        else:
-            placed.sort(key=lambda c: (-c.laps, c.ranked_time_ms, c.address))
-        return placed
+        return events
+
+    def _field_lap_ms(self) -> int:
+        """Average valid lap of the whole field (0 = none): what a lap is worth in time."""
+        count = sum(c.valid_count for c in self._cars.values())
+        return round(sum(c.valid_sum for c in self._cars.values()) / count) if count else 0
+
+    def _final_order(self) -> list[int]:
+        """The result of a race (see "Ranking" in the module docstring).
+
+        Every car starts behind the cars with more laps and moves up past those it beats, but
+        never past a car it does not beat. So equal penalties never change the order.
+        """
+        lap_ms = self._field_lap_ms()
+
+        def beats(car: _Car, other: _Car) -> bool:
+            """Does ``car`` get past ``other``, which has more laps, thanks to the penalties?"""
+            extra = other.penalty_ms - car.penalty_ms
+            # Without a completed lap nobody is classified ahead of a car that has one.
+            if not car.laps or other.laps == car.laps or extra <= 0 or not lap_ms:
+                return False
+            lost, rest = divmod(extra, lap_ms)
+            theirs = (lost - other.laps, (other.total_time_ms or 0) + rest)
+            return (-car.laps, car.total_time_ms or 0) < theirs
+
+        cars = [self._cars[a] for a in self._ranking]
+        result: list[_Car] = []
+        for car in sorted(cars, key=lambda c: (-c.laps, c.ranked_time_ms, c.address)):
+            i = len(result)
+            while i > 0 and beats(car, result[i - 1]):
+                i -= 1
+            result.insert(i, car)
+        return [c.address for c in result]
 
     def _gap(self, car: _Car, other: _Car) -> tuple[int | None, int]:
         """(gap in ms, gap in laps) of ``car`` behind ``other`` in the current ranking."""
-        if self._qualifying:
+        if self._ranks_by_best_lap:
             if car.best_lap_ms is None or other.best_lap_ms is None:
                 return None, 0
             return car.best_lap_ms - other.best_lap_ms, 0
-        if car.laps == other.laps:
-            return car.ranked_time_ms - other.ranked_time_ms, 0
-        return None, other.laps - car.laps
+        if self._phase is RacePhase.FINISHED:
+            return self._final_gap(car, other)
+        laps = self._laps_down(car, other)
+        if laps > 0:
+            return None, laps
+        common = min(car.laps, other.laps)
+        gap = car.line_ms[common] + car.penalty_ms - other.line_ms[common] - other.penalty_ms
+        # Negative: ``other`` got past since then. The gap is known at ``car``'s next crossing.
+        return (gap if gap >= 0 else None), 0
+
+    def _final_gap(self, car: _Car, other: _Car) -> tuple[int | None, int]:
+        """:meth:`_gap` in the result of a race: completed laps, else time plus penalties."""
+        laps = other.laps - car.laps
+        if laps > 0:
+            return None, laps
+        # More laps, but behind because of a penalty: the time ``other`` would need for them.
+        gap = car.ranked_time_ms - other.ranked_time_ms + laps * self._field_lap_ms()
+        return (gap if gap >= 0 else None), 0
 
     def _name_color(self, address: int) -> tuple[str, str]:
         cfg = self._configs.get(address)
@@ -546,10 +830,9 @@ class RaceEngine:
         remaining_ms = None
         remaining_laps = None
         if self.config.mode is RaceMode.TIMED and self._phase is not RacePhase.IDLE:
-            remaining_ms = max(0, self.config.duration_s * 1000 - self._race_ms)
+            remaining_ms = self._time_left_ms()
         if self.config.mode is RaceMode.LAPS and self._phase is not RacePhase.IDLE:
-            done = leader.laps if leader else 0
-            remaining_laps = max(0, self.config.target_laps - done)
+            remaining_laps = max(0, self.config.target_laps - self._most_laps())
         return RaceState(
             race_id=self.race_id,
             phase=self._phase,
@@ -565,7 +848,17 @@ class RaceEngine:
             best_lap=self._best.model_copy() if self._best else None,
             num_sectors=self._num_sectors,
             best_sectors=self._overall_best_sectors(),
+            finishing=self._finishing and self._emitting(),
+            finishing_ends_ms=self._finishing_ends_ms(),
+            pause_reason=self.pause_reason,
+            aborted=self._aborted,
+            start_aborted=self._start_aborted,
+            jumped_address=self._jumped,
+            by_best_lap=self._ranks_by_best_lap,
         )
+
+    def _most_laps(self) -> int:
+        return max((c.laps for c in self._cars.values()), default=0)
 
     @property
     def _num_sectors(self) -> int:
@@ -652,22 +945,19 @@ class RaceEngine:
         self._fuel_mode = bool(msg.mode & MODE_FUEL)
         self._pit_lane = bool(msg.mode & MODE_PIT_LANE)
 
-        if self._stale_light is not None and msg.start != self._stale_light:
-            self._stale_light = None  # the CU's light changed: levels count again
-        if (
-            (self._free_run or self._phase in (RacePhase.IDLE, RacePhase.FINISHED))
-            and 1 <= msg.start <= 6
-            and self._stale_light is None
-        ):
+        pressed = self._start_pressed_on_cu(msg.start)
+        if pressed and (self._free_run or self._phase in (RacePhase.IDLE, RacePhase.FINISHED)):
             # The user pressed START on the CU itself (an observed transition into the light
-            # sequence, not a level left over from before a stop): do not drop the race.
-            self.prepare(self._idle_config if self._free_run else self.config)
+            # sequence, not what is left over from before a stop): do not drop the race.
+            self.prepare(self._idle_config)
             self._start_light = msg.start
             self._fuel_mode = bool(msg.mode & MODE_FUEL)
             self._pit_lane = bool(msg.mode & MODE_PIT_LANE)
         if self._phase is RacePhase.STARTING:
             if 2 <= msg.start <= 6:  # light 1 is only "armed": no countdown yet
                 self._sequence_seen = True
+                self._start_aborted = False
+                self._jumped = None
             elif msg.start in (0, 7) and self._sequence_seen:
                 events.extend(self._begin_running())
             elif msg.start == 0 and previous_light == 1:
@@ -678,9 +968,11 @@ class RaceEngine:
                 self._sequence_seen = False  # false start: stay in STARTING
                 if previous_light not in (8, 9):  # once per false start, not per frame
                     events.extend(self._false_start())
+        self._watch_cu_halt(msg.start)
 
-        self._advance_clock()
         emit = self._emitting()
+        if emit:  # the clock of a finished race stands still
+            self._advance_clock()
         threshold = self.config.low_fuel_threshold
         for address in range(min(len(msg.fuel), len(msg.pit))):
             car = self._cars.get(address)
@@ -719,7 +1011,8 @@ class RaceEngine:
                 car.in_pit = True
                 car.pit_entered_ms = changed_ms
                 car.seg_pit = True
-                car.pit_stops += 1
+                if emit:  # a drive into the pit after the flag is not part of the result
+                    car.pit_stops += 1
                 car.lap_pit = True
                 if emit:
                     events.append(PitEntry(address=address, race_time_ms=self._race_ms))
@@ -741,12 +1034,28 @@ class RaceEngine:
         self._update_fuel_strategy()
         return events
 
+    def _watch_cu_halt(self, light: int) -> None:
+        """START on the CU during the race halts it; the race goes on at light 0 or 7.
+
+        Only the observed change 0 -> 1..6 counts: ``start_now`` can begin a race while light 1
+        is still showing.
+        """
+        if not self._emitting():
+            return
+        if self._phase is RacePhase.RUNNING and self._zero_seen and 1 <= light <= 6:
+            self.set_paused(True, "cu_halt")
+        elif light in (0, 7):
+            self.set_paused(False, "cu_halt")
+        self._zero_seen = light == 0
+
     def _false_start(self) -> list[RaceEvent]:
-        """Apply the session's false start rule to the inferred candidate (see module doc)."""
+        """Apply the false start rule to the inferred candidate (see the module docstring)."""
         candidate, self._jump_candidate = self._jump_candidate, None
-        rule = self._false_start_rule
-        if rule is None or rule.action == "ignore":
+        self._start_aborted = True
+        rule = self._false_start_rule or FalseStartRule(action="warn")
+        if rule.action == "ignore":
             return []
+        self._jumped = candidate
         if rule.action == "penalty":
             if candidate is None:
                 return [FalseStart(address=None, action="warn")]
@@ -754,7 +1063,7 @@ class RaceEngine:
             car = self._cars.get(candidate)
             if car is None:
                 car = self._cars[candidate] = _Car(candidate)
-            car.penalty_ms += penalty
+            self._add_penalty(car, penalty)
             return [FalseStart(address=candidate, action="penalty", penalty_ms=penalty)]
         return [FalseStart(address=candidate, action=rule.action)]
 
@@ -789,12 +1098,9 @@ class RaceEngine:
         if msg.sector != 1:
             return self._on_sensor(car, msg.sector, msg.timestamp, race_t)
 
-        old_order = self._standings()
-        old_positions = {c.address: i + 1 for i, c in enumerate(old_order)}
-
         if car.last_ts is None:  # start pass: not a lap
             car.last_ts = msg.timestamp
-            car.total_time_ms = race_t
+            self._line_crossed(car, race_t)
             self._new_lap_marks(car, race_t)
             return self._clear_incident(car, "crossing", race_t)
         if address in self._resync:  # first crossing after a CU restart: new reference
@@ -812,11 +1118,14 @@ class RaceEngine:
             return self._clear_incident(car, "crossing", race_t)
 
         events: list[RaceEvent] = self._clear_incident(car, "crossing", race_t)
-        valid = lap_ms <= self.config.max_lap_ms
+        valid = lap_ms <= self.config.max_lap_ms and not self._overlaps_pause(
+            race_t - lap_ms, race_t
+        )
         sector_events = self._close_lap(car, msg.timestamp, lap_ms, valid, race_t)
         car.last_ts = msg.timestamp
-        car.total_time_ms = race_t
         car.laps += 1
+        old_order = list(self._ranking)
+        self._line_crossed(car, race_t)
         car.last_lap_ms = lap_ms
         car.lap_times.append(lap_ms)
         self._record_fuel_lap(car)
@@ -860,15 +1169,13 @@ class RaceEngine:
                     race_time_ms=race_t,
                 )
 
-        new_order = self._standings()
-        new_positions = {c.address: i + 1 for i, c in enumerate(new_order)}
         events.extend(sector_events)
         events.append(
             LapCompleted(
                 address=address,
                 lap_number=car.laps,
                 lap_ms=lap_ms,
-                position=new_positions[address],
+                position=self._standings().index(car) + 1,
                 valid=valid,
                 race_time_ms=race_t,
             )
@@ -876,23 +1183,7 @@ class RaceEngine:
         if best_event is not None:
             events.append(best_event)
 
-        old_pos = old_positions[address]
-        new_pos = new_positions[address]
-        if new_pos < old_pos:
-            passed = None
-            candidate = new_order[new_pos] if new_pos < len(new_order) else None
-            if candidate is not None and old_positions[candidate.address] < old_pos:
-                passed = candidate.address
-            events.append(
-                PositionChange(
-                    address=address,
-                    old_position=old_pos,
-                    new_position=new_pos,
-                    passed_address=passed,
-                    race_time_ms=race_t,
-                )
-            )
-
+        events.extend(self._position_changes(old_order, race_t))
         events.extend(self._update_finishing(car, race_t))
         self._update_fuel_strategy()
         return events
@@ -923,7 +1214,7 @@ class RaceEngine:
         return personal_flag, overall_flag
 
     def _learn_segment(self, car: _Car, a: int, b: int, duration: int, tainted: bool) -> None:
-        """EWMA of valid segment times; ignores outliers and segments with a pit stop."""
+        """EWMA of valid segment times; ignores outliers, pit stops and pauses (``tainted``)."""
         if tainted or duration <= 0:
             return
         key = f"{a}>{b}"
@@ -970,8 +1261,10 @@ class RaceEngine:
         car.seg_pit = car.in_pit
         if split is None:
             return events
-        self._learn_segment(car, prev_sensor, sensor, split, tainted)
-        personal, overall = self._record_sector(car, sensor, split)
+        personal = overall = False
+        if not self._overlaps_pause(race_t - split, race_t):
+            self._learn_segment(car, prev_sensor, sensor, split, tainted)
+            personal, overall = self._record_sector(car, sensor, split)
         return events + [
             SectorCompleted(
                 address=car.address,
@@ -1032,52 +1325,95 @@ class RaceEngine:
 
     # ---- finishing
 
-    def _begin_finishing(self, race_ms: int) -> None:
-        if not self._finishing:
-            self._finishing = True
-            self._finish_started_ms = race_ms
+    def _time_left_ms(self) -> int:
+        """TIMED: what is left of the race time; it stands still during a pause."""
+        return max(0, self.config.duration_s * 1000 - self._active_ms(self._race_ms))
+
+    def _time_is_up(self, race_ms: int) -> bool:
+        duration_ms = self.config.duration_s * 1000
+        return self.config.mode is RaceMode.TIMED and self._active_ms(race_ms) >= duration_ms
+
+    def _begin_finishing(self, started_ms: int, leader: _Car | None) -> FinishingStarted:
+        self._finishing = True
+        self._finish_started_ms = started_ms
+        self._grace_ms = self._finish_grace_ms(leader if leader and leader.finished else None)
+        return FinishingStarted(
+            mode=self.config.mode,
+            leader=leader.address if leader else None,
+            race_time_ms=self._race_ms,
+        )
+
+    def _begin_timed_finish(self, race_ms: int) -> FinishingStarted:
+        """The race time ran out, at the latest at ``race_ms``: find the exact moment."""
+        overtime = self._active_ms(race_ms) - self.config.duration_s * 1000
+        standings = self._standings()
+        return self._begin_finishing(race_ms - overtime, standings[0] if standings else None)
 
     def _update_finishing(self, car: _Car, race_t: int) -> list[RaceEvent]:
         """Called after a counted crossing of ``car``."""
-        mode = self.config.mode
-        if mode is RaceMode.PRACTICE:
-            return []
-        if not self._finishing:
-            if mode is RaceMode.LAPS and car.laps >= self.config.target_laps:
-                self._begin_finishing(race_t)
-            elif mode is RaceMode.TIMED and race_t >= self.config.duration_s * 1000:
-                self._begin_finishing(race_t)
-        if self._finishing:
+        started: list[RaceEvent] = []
+        if self.config.mode is RaceMode.LAPS and car.laps >= self.config.target_laps:
             car.finished = True
-            return self._maybe_finish()
-        return []
+            if not self._finishing:
+                started.append(self._begin_finishing(race_t, car))
+            # Messages can arrive out of order: the flag fell at the earliest full distance.
+            self._finish_started_ms = min(self._finish_started_ms, race_t)
+        elif not self._finishing and self._time_is_up(race_t):
+            started.append(self._begin_timed_finish(race_t))
+        if self._finishing and race_t >= self._finish_started_ms:
+            car.finished = True
+        return self._maybe_finish() or started
 
-    def _grace_ms(self) -> int:
-        bests = [c.best_lap_ms for c in self._cars.values() if c.best_lap_ms is not None]
-        if not bests:
-            return self.config.max_lap_ms
-        return int(max(bests) * 1.25)
+    def _finish_grace_ms(self, done: _Car | None) -> int:
+        """How long the race waits for the cars that still have to complete their lap."""
+
+        def slowest(addresses: set[int]) -> float:
+            laps: dict[int, list[int]] = {}
+            for lap in self._laps:
+                if lap.valid and lap.address in addresses:
+                    laps.setdefault(lap.address, []).append(lap.lap_ms)
+            return max((median(times) for times in laps.values()), default=0)
+
+        everybody = {c.address for c in self._cars.values()}
+        typical = slowest(everybody - {done.address} if done else everybody) or slowest(everybody)
+        longest = self.config.max_lap_ms
+        return min(max(GRACE_MIN_MS, int(GRACE_FACTOR * typical)), longest) if typical else longest
+
+    def _finishing_ends_ms(self) -> int | None:
+        """Race clock when the race closes without the stragglers (None while PAUSED)."""
+        if not self._finishing or self._phase is not RacePhase.RUNNING:
+            return None
+        start = self._finish_started_ms
+        held = self._paused_ms(self._race_ms) - self._paused_ms(start)
+        return start + self._grace_ms + held
 
     def _maybe_finish(self) -> list[RaceEvent]:
         if not self._finishing or self._phase is RacePhase.FINISHED:
             return []
-        running = [c for c in self._cars.values() if c.crossed]
-        all_done = all(c.finished for c in running)
-        timed_out = self._race_ms - self._finish_started_ms >= self._grace_ms()
-        if all_done or timed_out:
+        ends_ms = self._finishing_ends_ms()
+        timed_out = ends_ms is not None and self._race_ms >= ends_ms
+        if timed_out or all(c.finished for c in self._cars.values() if c.crossed):
             return self._finish_race()
         return []
 
-    def _finish_race(self) -> list[RaceEvent]:
-        events = self._close_incidents_at_end() + self._apply_pit_penalties()
-        order = [c.address for c in self._standings()]
+    def _finish_race(self, *, aborted: bool = False) -> list[RaceEvent]:
+        # A START that halted this race is not a START for the next one.
+        self._cancel_lights(False)
+        events = self._close_incidents_at_end()
+        if not aborted:
+            events += self._apply_pit_penalties()
+        if not self._ranks_by_best_lap:
+            self._ranking = self._final_order()
+        order = self._standings()
         self._phase = RacePhase.FINISHED
+        self._aborted = aborted
         self._free_run = False
         return events + [
             RaceFinished(
-                winner=order[0] if order else None,
-                order=order,
+                winner=order[0].address if order and order[0].laps > 0 else None,
+                order=[c.address for c in order],
                 race_time_ms=self._race_ms,
+                aborted=aborted,
             )
         ]
 
@@ -1088,16 +1424,11 @@ class RaceEngine:
             return []
         self._advance_clock()
         events: list[RaceEvent] = self._check_incidents()
-        mode = self.config.mode
-        if (
-            mode is RaceMode.TIMED
-            and not self._finishing
-            and self._race_ms >= self.config.duration_s * 1000
-        ):
-            self._begin_finishing(self._race_ms)
+        started: list[RaceEvent] = []
+        if not self._finishing and self._time_is_up(self._race_ms):
+            started.append(self._begin_timed_finish(self._race_ms))
         if self._finishing:
-            events.extend(self._maybe_finish())
-            return events
+            return events + (self._maybe_finish() or started)
         if (
             self._phase is RacePhase.RUNNING
             and not self._free_run
@@ -1144,13 +1475,23 @@ class RaceEngine:
         return None
 
     def _expected_ms(self, car: _Car) -> int | None:
-        """Time the car normally needs for its current stretch (None = not known yet)."""
+        """Time the car needs for its current stretch (None = nobody has driven it yet)."""
         stretch = self._stretch(car)
         if stretch is None:
             return None
-        if not self._order:
-            return car.seg_est.get("1>1")  # outlier-protected lap estimate
-        return car.seg_est.get(f"{stretch[0]}>{stretch[1]}")
+        key = f"{stretch[0]}>{stretch[1]}"  # "1>1" without Check Lanes: the lap
+        if key in car.seg_est:
+            return car.seg_est[key]  # outlier-protected
+        # First lap: measure it against the slowest of the others, with room for a slow car.
+        others = [c.seg_est[key] for c in self._cars.values() if key in c.seg_est]
+        return round(BORROWED_ESTIMATE_FACTOR * max(others)) if others else None
+
+    def _track_is_live(self, car: _Car, since_ms: float) -> bool:
+        """Did another car pass a sensor after ``since_ms``? A car on its own is always live."""
+        others = [c for c in self._cars.values() if c is not car and c.last_crossing is not None]
+        if all(c.finished for c in others):
+            return True
+        return any(c.last_crossing.race_time_ms > since_ms for c in others if c.last_crossing)
 
     def _open_incident(self, car: _Car, source: Literal["overdue", "marshal"]) -> list[RaceEvent]:
         stretch = self._stretch(car)
@@ -1163,7 +1504,7 @@ class RaceEngine:
         car.incident = incident
         car.incidents += 1
         penalty_ms = self.config.incidents.penalty_s * 1000
-        car.penalty_ms += penalty_ms
+        self._add_penalty(car, penalty_ms)
         return [
             IncidentStarted(
                 address=car.address,
@@ -1181,7 +1522,6 @@ class RaceEngine:
         rules = self.config.incidents
         if self._phase is not RacePhase.RUNNING or not rules.detect:
             return []
-        watched = 0
         overdue: list[_Car] = []
         for car in sorted(self._cars.values(), key=lambda c: c.address):
             if (
@@ -1195,13 +1535,11 @@ class RaceEngine:
             expected = self._expected_ms(car)
             if expected is None:
                 continue
-            watched += 1
             anchor = max(car.last_crossing.race_time_ms, car.watch_from_ms)
-            if self._race_ms - anchor > rules.overdue_factor * expected:
+            if self._race_ms - anchor > rules.overdue_factor * expected and self._track_is_live(
+                car, anchor + LIVE_TRACK_FACTOR * expected
+            ):  # otherwise everybody stands still (a deliberate halt / a CU hiccup)
                 overdue.append(car)
-        if not overdue or (watched >= 2 and len(overdue) == watched):
-            # nobody late, or every car of several (a deliberate halt / a CU hiccup)
-            return []
         events: list[RaceEvent] = []
         for car in overdue:
             events.extend(self._open_incident(car, "overdue"))
@@ -1259,7 +1597,7 @@ class RaceEngine:
     def _apply_pit_penalties(self) -> list[RaceEvent]:
         """Brief F: mandatory pit stop penalties (PitMissed) before the final order.
 
-        Only in LAPS and TIMED mode, on any race end (finish or Stop). A drive-through counts
+        Only in LAPS and TIMED mode, at the regular end (not when aborted). A drive-through counts
         as a stop (``pit_stops`` is incremented on every pit entry).
         """
         pits = self.config.pits
@@ -1301,10 +1639,7 @@ class RaceEngine:
             return
         mode = self.config.mode
         finishing = self._finishing or phase is RacePhase.FINISHED
-        leader_laps = 0
-        standings = self._standings()
-        if standings:
-            leader_laps = standings[0].laps
+        leader_laps = self._most_laps()
         for car in self._cars.values():
             if not car.crossed or car.fuel is None:
                 car.fuel_strategy = None
@@ -1329,8 +1664,7 @@ class RaceEngine:
             else:
                 avg = car.valid_sum / car.valid_count if car.valid_count else None
                 if avg:
-                    remaining = max(0, self.config.duration_s * 1000 - self._race_ms)
-                    laps_to_go = math.ceil(remaining / avg)
+                    laps_to_go = math.ceil(self._time_left_ms() / avg)
                 else:
                     laps_to_go = None
             must_pit = (

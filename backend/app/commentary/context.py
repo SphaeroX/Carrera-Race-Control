@@ -21,6 +21,7 @@ from app.race.models import (
     DriverAssigned,
     EventProgram,
     FalseStart,
+    FinishingStarted,
     IncidentCleared,
     IncidentStarted,
     LapCompleted,
@@ -52,6 +53,7 @@ def _name(address: int, cars: dict[int, CarConfig]) -> str:
 _FUEL_WORDS = {
     "it": ("quasi a secco", "riserva", "metà", "pieno"),
     "en": ("almost empty", "low", "half", "full"),
+    "de": ("fast leer", "Reserve", "halb voll", "voll"),
 }
 _FUEL_FULL_FROM = 12
 
@@ -105,8 +107,13 @@ def summarise_event(event: RaceEvent, cars: dict[int, CarConfig], lang: str) -> 
         summary["new_position"] = event.new_position
         if event.passed_address is not None:
             summary["passed"] = _name(event.passed_address, cars)
-    elif isinstance(event, RaceFinished) and event.winner is not None:
-        summary["winner"] = _name(event.winner, cars)
+    elif isinstance(event, RaceFinished):
+        if event.winner is not None:
+            summary["leader" if event.aborted else "winner"] = _name(event.winner, cars)
+        if event.aborted:
+            summary["stopped_early"] = True
+    elif isinstance(event, FinishingStarted):
+        summary["mode"] = event.mode.value
     elif isinstance(event, RaceStarted):
         summary["mode"] = event.mode.value
     elif isinstance(event, FalseStart):
@@ -239,6 +246,8 @@ def build_context(
     """The live situation around one commentary candidate."""
     cfg = state.config
     ctx: dict[str, Any] = {"mode": cfg.mode.value, "phase": state.phase.value}
+    if state.finishing:
+        ctx["finishing"] = True  # everybody completes the lap they are on
     placed = [c for c in state.cars if c.position is not None]
     leader = min(placed, key=lambda c: c.position or 99, default=None)
     if cfg.mode == RaceMode.LAPS:

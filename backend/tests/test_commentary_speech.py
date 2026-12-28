@@ -65,3 +65,42 @@ def test_positions():
 
 def test_unknown_language_falls_back_to_italian():
     assert say_number(3, "xx") == "tre"
+
+
+@pytest.mark.parametrize(
+    ("ms", "expected"),
+    [
+        (72_340, "eine Minute und zwölf Komma drei vier Sekunden"),
+        (61_000, "eine Minute und eine Sekunde"),
+        (60_500, "eine Minute und null Komma fünf Sekunden"),
+        (7_342, "sieben Komma drei vier Sekunden"),
+        (5_050, "fünf Komma null fünf Sekunden"),
+        (1_500, "eins Komma fünf Sekunden"),
+        (1_000, "eine Sekunde"),
+        (120_000, "zwei Minuten"),
+        (870, "siebenundachtzig Hundertstel"),
+    ],
+)
+def test_lap_time_de(ms, expected):
+    assert say_lap_time(ms, "de") == expected
+
+
+def test_gap_de():
+    assert [say_gap(ms, "de") for ms in (0, 100, 500, 210, 1_500)] == [
+        "eine Hundertstel", "eine Zehntel", "fünf Zehntel", "einundzwanzig Hundertstel",
+        "eins Komma fünf Sekunden",
+    ]  # fmt: skip
+
+
+def test_numbers_and_positions_de():
+    numbers = (0, 1, 16, 17, 21, 30, 100, 101, 121, 180, 1000, 1234, 21_000, 101_000, -3)
+    assert [say_number(n, "de") for n in numbers] == [
+        "null", "eins", "sechzehn", "siebzehn", "einundzwanzig", "dreißig", "hundert",
+        "hunderteins", "hunderteinundzwanzig", "hundertachtzig", "tausend",
+        "tausendzweihundertvierunddreißig", "einundzwanzigtausend", "hunderteintausend",
+        "minus drei",
+    ]  # fmt: skip
+    assert [say_position(n, "de") for n in (1, 2, 3, 6, 7, 8, 12, 20, 101)] == [
+        "ersten", "zweiten", "dritten", "sechsten", "siebten", "achten", "zwölften",
+        "zwanzigsten", "hundertersten",
+    ]  # fmt: skip

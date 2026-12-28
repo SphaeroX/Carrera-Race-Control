@@ -22,7 +22,7 @@ TEMPLATES: dict[str, list[str]] = {
     "leader_lap": [
         "{name} comanda la corsa, giro {lap} in {lap_time}.",
         "In testa c'è {name}, ha appena fatto {lap_time}.",
-        "{name} guida il gruppo, {lap} giri completati.",
+        "{name} guida il gruppo, giro {lap} completato.",
         "{name} non molla il comando, {lap_time} nell'ultimo giro.",
     ],
     "final_lap": [
@@ -88,6 +88,29 @@ TEMPLATES: dict[str, list[str]] = {
         "È finita! {winner} taglia il traguardo per primo!",
         "Grande vittoria di {winner}, secondo {second}!",
         "Gara conclusa, trionfa {winner}!",
+    ],
+    "race_stopped": [
+        "Gara interrotta! {winner} era in testa.",
+        "Ci si ferma in anticipo, {winner} era al comando.",
+        "Stop! Davanti c'era {winner}.",
+        "La gara è stata interrotta.",
+        "Stop anticipato, niente traguardo stavolta.",
+    ],
+    "finishing_time_up": [
+        "Tempo scaduto! Finite il giro!",
+        "Il tempo è finito! Portate a termine il giro!",
+        "Stop al cronometro! Questo giro vale ancora!",
+    ],
+    "finishing_leader_home": [
+        "{winner} è al traguardo! Tutti gli altri finiscano il giro!",
+        "Bandiera a scacchi per {winner}! Finite il giro!",
+        "Il leader è arrivato! Questo giro vale ancora!",
+        "Bandiera a scacchi! Portate a termine il giro!",
+    ],
+    "finishing_last_lap": [
+        "Ci siamo quasi! Finite il giro!",
+        "Ultima occasione! Questo giro vale ancora!",
+        "La sessione sta per finire, portate a termine il giro!",
     ],
     "driver_assigned": [
         "{name} prende la macchina {car}.",

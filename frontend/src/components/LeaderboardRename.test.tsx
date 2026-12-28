@@ -22,7 +22,7 @@ describe('Leaderboard inline rename', () => {
   afterEach(() => vi.unstubAllGlobals())
 
   it('Enter saves a merged PUT', async () => {
-    const srv = fakeSettingsServer(settingsResponse())
+    const srv = fakeSettingsServer(useStore.getState().settings!)
     vi.stubGlobal('fetch', srv.fetchMock)
     const user = userEvent.setup()
     render(<Leaderboard cars={cars} bestLap={null} fuelMode={false} editable />)

@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   connect: vi.fn(),
   disconnect: vi.fn(),
   putSettings: vi.fn(),
+  getSettings: vi.fn(),
 }))
 
 vi.mock('./api', async (orig) => {
@@ -38,6 +39,7 @@ const press = (key: string, init: KeyboardEventInit = {}, target: Element | Docu
 beforeEach(() => {
   for (const m of Object.values(mocks)) m.mockReset().mockResolvedValue(raceState())
   mocks.mute.mockResolvedValue({ muted: true })
+  mocks.getSettings.mockImplementation(async () => settingsResponse())
   mocks.putSettings.mockImplementation(async (s) => ({ ...settingsResponse(), ...s }))
   useStore.setState({
     settings: settingsResponse(),
@@ -101,6 +103,8 @@ describe('global shortcut listener', () => {
     render(<Harness />)
     const mode = () => useStore.getState().raceOverride.mode ?? useStore.getState().race.config.mode
     expect(mode()).toBe('practice')
+    press('m') // practice with a start is only offered while stored: on to free practice, then laps
+    expect(useStore.getState().freeOverride).toBe(true)
     press('m')
     expect(mode()).toBe('laps')
     const laps = () => useStore.getState().raceOverride.target_laps ?? useStore.getState().race.config.target_laps

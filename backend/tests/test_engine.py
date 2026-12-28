@@ -8,6 +8,7 @@ from app.race.engine import RaceEngine
 from app.race.models import (
     BestLap,
     CarConfig,
+    FalseStart,
     Idle,
     LapCompleted,
     LowFuel,
@@ -22,6 +23,8 @@ from app.race.models import (
     default_cars,
 )
 from app.track.base import MODE_FUEL, MODE_PIT_LANE, TIMESTAMP_MODULO, Status, Timer
+
+RACE = RaceConfig(mode=RaceMode.LAPS, target_laps=50)
 
 
 class FakeClock:
@@ -104,7 +107,8 @@ def test_false_start_no_race_started(bad):
     engine.prepare(RaceConfig())
     engine.handle(status(1))
     engine.handle(status(2))
-    assert engine.handle(status(bad)) == []
+    [warning] = engine.handle(status(bad))  # outside a program the rule is "warn"
+    assert isinstance(warning, FalseStart) and warning.action == "warn"
     assert engine.state.phase is RacePhase.STARTING
     # Idle status 0 after a false start must not start the race
     assert engine.handle(status(0)) == []
@@ -151,7 +155,7 @@ def test_stop_while_cu_stays_armed_does_not_auto_prepare(how):
     engine.prepare(engine.config)
     engine.handle(status(1))  # armed, race still STARTING
     getattr(engine, how)()
-    expected = RacePhase.FINISHED if how == "stop" else RacePhase.IDLE
+    expected = RacePhase.IDLE  # there was no race yet, so nothing is finished
     for _ in range(5):  # the CU keeps reporting the same level
         assert engine.handle(status(1)) == []
         assert engine.state.phase is expected
@@ -172,7 +176,7 @@ def test_light_change_after_stop_counts_as_a_press():
     engine.handle(status(1))
     engine.stop()
     engine.handle(status(1))
-    assert engine.state.phase is RacePhase.FINISHED
+    assert engine.state.phase is RacePhase.IDLE
     engine.handle(status(2))  # the countdown began: a new race
     assert engine.state.phase is RacePhase.STARTING
 
@@ -277,7 +281,7 @@ def test_addresses_6_and_7_ignored_unless_configured():
 
 
 def test_car_joining_mid_race():
-    engine, _ = make()
+    engine, _ = make(RACE)
     go(engine)
     cross(engine, 0, 1000)
     cross(engine, 0, 8000)
@@ -291,7 +295,7 @@ def test_car_joining_mid_race():
 
 
 def test_timestamp_wraparound():
-    engine, _ = make()
+    engine, _ = make(RACE)
     go(engine)
     base = 2**32 - 3000
     cross(engine, 0, base)
@@ -349,7 +353,7 @@ def test_first_lap_personal_best_not_emitted_when_not_overall():
 
 
 def test_position_change_and_gaps():
-    engine, _ = make()
+    engine, _ = make(RACE)
     go(engine)
     cross(engine, 0, 1000)
     cross(engine, 1, 1500)
@@ -515,7 +519,7 @@ def test_laps_race_grace_timeout_finishes_with_straggler():
     assert of_type(ev, RaceFinished) == []
     clock.advance(1)
     assert engine.tick() == []
-    clock.advance(20)  # well past 1.25x the slowest best lap
+    clock.advance(20)  # well past 2x the straggler's typical lap (7.5 s)
     ev = engine.tick()
     assert len(of_type(ev, RaceFinished)) == 1
     assert engine.state.phase is RacePhase.FINISHED
@@ -539,10 +543,11 @@ def test_timed_race_ends_on_tick():
     cross(engine, 0, 1000)
     cross(engine, 1, 1200)
     clock.advance(11)
-    assert engine.tick() == []  # time is up, cars still have to cross the line
+    [ev] = engine.tick()  # time is up, cars still have to cross the line
+    assert ev.type == "finishing_started"
     assert engine.state.remaining_ms == 0
-    cross(engine, 0, 9000)
-    ev = cross(engine, 1, 9200)
+    cross(engine, 0, 12_500)
+    ev = cross(engine, 1, 12_700)
     assert len(of_type(ev, RaceFinished)) == 1
 
 
@@ -603,7 +608,7 @@ def test_no_idle_in_phase_idle_or_paused():
 
 
 def test_clock_anchoring_with_buffered_timers():
-    engine, clock = make()
+    engine, clock = make(RACE)
     go(engine)
     clock.advance(2.0)  # first poll answers late: crossing happened in the buffer
     cross(engine, 0, 5_000_000)  # anchors origin: this timer is race_time 2000

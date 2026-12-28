@@ -4,16 +4,16 @@ import type { Banner, BannerKind } from '../../lib/bannerQueue'
 import type { BannerView } from './useBanners'
 
 const GLYPH: Partial<Record<BannerKind, string>> = {
-  fastest_lap: 'FL',
+  fastest_lap: '★',
+  track_record: '★',
   overtake: '▲',
-  pit_in: 'PIT',
-  pit_out: 'PIT',
+  pit_in: 'P',
+  pit_out: 'P',
   low_fuel: '!',
-  pit_missed: 'PIT',
-  control: 'RC',
-  false_start: 'FS',
-  incident: '⚑',
-  incident_cleared: 'GO',
+  pit_missed: 'P',
+  control: '▶',
+  false_start: '!',
+  incident_cleared: '✓',
 }
 
 function LowerThird({ banner, exiting }: BannerView) {
@@ -36,21 +36,34 @@ function LowerThird({ banner, exiting }: BannerView) {
   )
 }
 
+/** Every car that took part: name, laps, best lap, gap and penalty; the winner in a larger row. */
 function Results({ banner }: { banner: Banner }) {
   const t = useT()
+  const rows = banner.rows ?? []
+  if (rows.length === 0) return null
   return (
-    <div className="tv-podium" data-testid="tv-results">
-      {(banner.rows ?? []).map((r, i) => (
-        <div key={r.pos} className="tv-podium-row" style={{ ['--car' as string]: r.color, ['--i' as string]: i }}>
+    <div className="tv-podium" data-testid="tv-results" data-winner={banner.winner === true}>
+      <div className="tv-podium-row tv-podium-head">
+        <span />
+        <span />
+        <span />
+        <span>{t('leaderboard.laps')}</span>
+        <span>{t('tv.results.best')}</span>
+        <span>{t('leaderboard.gap')}</span>
+      </div>
+      {rows.map((r, i) => (
+        <div key={r.pos} className="tv-podium-row" data-testid="tv-result-row" style={{ ['--car' as string]: r.color, ['--i' as string]: i }}>
           <span className="tv-pos">{r.pos}</span>
           <span className="tv-bar" aria-hidden />
-          <span className="tv-code">{r.code}</span>
-          <span className="tv-podium-name">{r.photo && <img className="tv-podium-photo" src={r.photo} alt="" />}{r.name}</span>
-          <span className="tv-podium-best">
-            <small>{t('tv.results.best')}</small>
-            {r.best}
-            {r.note && <em className="tv-podium-note">{r.note}</em>}
+          <span className="tv-podium-name">
+            {r.photo && <img className="tv-podium-photo" src={r.photo} alt="" />}
+            <span className="tv-podium-text">{r.name}</span>
+            {r.note && <em className="tv-tag" data-tag="penalty">{r.note}</em>}
+            {r.record && <em className="tv-tag" data-tag="record">{t('tv.tower.record')}</em>}
           </span>
+          <span className="tv-podium-num">{r.laps}</span>
+          <span className="tv-podium-num">{r.best}</span>
+          <span className="tv-podium-num" data-testid="tv-result-gap">{r.gap}</span>
         </div>
       ))}
     </div>
@@ -62,10 +75,13 @@ function Card({ banner, exiting }: BannerView) {
     <div className="tv-card" data-testid="tv-card" data-kind={banner.kind} data-exiting={exiting} role="status">
       <div className="tv-card-title">{banner.title}</div>
       {banner.subtitle && <div className="tv-card-sub">{banner.subtitle}</div>}
-      {(banner.kind === 'chequered' || banner.kind === 'session_result') && <Results banner={banner} />}
+      <Results banner={banner} />
     </div>
   )
 }
+
+/** The confetti stops falling after this time: the results stay up and must be readable. */
+const CONFETTI_MS = 9000
 
 const PALETTE = ['#ffffff', '#ff3b30', '#ffd54a', '#c77dff', '#30d158']
 
@@ -89,14 +105,17 @@ export function Confetti() {
       vr: (Math.random() - 0.5) * 0.25,
       color: PALETTE[i % PALETTE.length],
     }))
+    const start = performance.now()
     let raf = 0
     const frame = () => {
       ctx.clearRect(0, 0, w, h)
+      let falling = false
       for (const p of parts) {
         p.x += p.vx
         p.y += p.vy
         p.rot += p.vr
         if (p.y > h + p.size) {
+          if (performance.now() - start > CONFETTI_MS) continue
           p.y = -p.size
           p.x = Math.random() * w
         }
@@ -106,8 +125,9 @@ export function Confetti() {
         ctx.fillStyle = p.color
         ctx.fillRect(-p.size / 2, -p.size / 4, p.size, p.size / 2)
         ctx.restore()
+        falling = true
       }
-      raf = requestAnimationFrame(frame)
+      if (falling) raf = requestAnimationFrame(frame)
     }
     raf = requestAnimationFrame(frame)
     return () => cancelAnimationFrame(raf)
@@ -119,7 +139,6 @@ export function Confetti() {
 export function TvBannerStage({ view, reduced }: { view: BannerView | null; reduced: boolean }) {
   if (!view) return null
   const { banner } = view
-  const chequered = banner.kind === 'chequered'
   return (
     <>
       {banner.layout === 'lower' ? (
@@ -131,7 +150,7 @@ export function TvBannerStage({ view, reduced }: { view: BannerView | null; redu
           <Card key={banner.id} {...view} />
         </div>
       )}
-      {chequered && !reduced && !view.exiting && (
+      {banner.winner && !reduced && !view.exiting && (
         <>
           <div className="tv-wipe" data-testid="tv-wipe" key={`wipe-${banner.id}`} />
           <Confetti />

@@ -157,9 +157,9 @@ def test_full_race_history_and_exports(make_client) -> None:
 def test_start_without_body_stop_reset_and_pace(make_client) -> None:
     client = make_client()
     client.post("/api/connect", json={"mode": "simulator"})
-    r = client.post("/api/race/start")  # no body: defaults to settings.race (practice)
+    r = client.post("/api/race/start")  # no body: defaults to settings.race (10 laps)
     assert r.status_code == 200, r.text
-    assert r.json()["config"]["mode"] == "practice"
+    assert (r.json()["config"]["mode"], r.json()["config"]["target_laps"]) == ("laps", 10)
     wait_state(client, lambda s: total_laps(s) >= 2)
 
     r = client.post("/api/race/pace-car")
@@ -171,6 +171,15 @@ def test_start_without_body_stop_reset_and_pace(make_client) -> None:
     assert r.status_code == 200 and r.json()["phase"] == "finished"
     races = client.get("/api/races").json()["races"]
     assert races[0]["finished_at"] is not None and races[0]["laps"] >= 2
+    assert (races[0]["outcome"], races[0]["track_mode"]) == ("stopped", "simulator")
+    assert races[0]["layout"] == "default"
+
+    race_id = races[0]["id"]
+    assert client.delete(f"/api/races/{race_id}").json() == {"races": []}
+    r = client.delete(f"/api/races/{race_id}")
+    assert (r.status_code, r.json()["code"]) == (404, "race_not_found")
+    race = client.get("/api/state").json()["race"]
+    assert race["phase"] == "finished" and race["race_id"] is None  # still on screen
 
     r = client.post("/api/race/reset")
     assert r.status_code == 200
@@ -803,3 +812,20 @@ def test_best_laps_endpoint(make_client) -> None:
     ctl.store.add_lap(race_id, lap.model_copy(update={"address": 2, "lap_ms": 6000}))
     laps = client.get("/api/best-laps", params={"layout": "oval"}).json()["laps"]
     assert [(x["name"], x["lap_ms"]) for x in laps] == [("Anna", 5000), ("Car 3", 6000)]
+
+
+def test_settings_first_run_and_fixed_commentary_language(make_client, tmp_path: Path) -> None:
+    client = make_client()  # make_config sets the commentary language explicitly
+    body = client.get("/api/settings").json()
+    assert body["first_run"] is True and body["commentary_language_fixed"] is True
+    client.post("/api/connect", json={"mode": "simulator"})  # saves the track, not the UI
+    assert client.get("/api/settings").json()["first_run"] is True
+    r = client.put("/api/settings", json={**body, "ui_language": "de"})
+    assert r.status_code == 200 and r.json()["first_run"] is False
+    assert client.get("/api/settings").json()["first_run"] is False
+
+
+def test_pace_car_swap_needs_no_track(make_client) -> None:
+    client = make_client()
+    assert client.post("/api/race/pace-car/swap").json()["pace_car_out"] is True
+    assert client.post("/api/race/pace-car/swap").json()["pace_car_out"] is False

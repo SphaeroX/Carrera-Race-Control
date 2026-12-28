@@ -3,43 +3,61 @@ import { useT } from '../i18n/useT'
 import { api } from '../lib/api'
 import { guarded } from '../lib/errors'
 import { audioPlayer } from '../lib/audio'
+import { formatClock } from '../lib/format'
 import {
   canEditRaceConfig,
   effectiveRaceConfig,
-  isRaceActive,
-  RACE_CHOICES,
+  rematch,
   selectedMode,
-  selectRaceMode,
-  setRaceAmount,
   startRace,
+  wasFreeRun,
 } from '../lib/raceActions'
 import { useStore } from '../lib/store'
+import type { SessionInfo, RaceConfig } from '../lib/types'
+import { ConfirmButton } from './ConfirmButton'
+import { RaceClock } from './RaceClock'
+import { RacePicker } from './RacePicker'
+import { WhoButton } from './WhoButton'
 
-const btnFull =
-  'rounded-md px-5 py-3 text-lg font-bold uppercase tracking-wide transition disabled:cursor-not-allowed disabled:opacity-35'
-const btnCompact =
-  'rounded-md px-3 py-2 text-base font-bold uppercase tracking-wide transition disabled:cursor-not-allowed disabled:opacity-35'
-const fieldFull = 'rounded-md border border-line bg-panel-2 px-3 py-2 text-lg num'
-const fieldCompact = 'rounded-md border border-line bg-panel-2 px-2 py-1 text-base num'
+const primary =
+  'primary-action rounded-lg px-6 text-2xl font-black uppercase leading-tight tracking-wide disabled:cursor-not-allowed disabled:opacity-40 max-[1199px]:flex-1 min-[1200px]:min-w-44'
+const secondary =
+  'min-h-12 rounded-lg border border-line bg-panel-2 px-4 font-bold uppercase leading-tight tracking-wide hover:border-amber disabled:cursor-not-allowed disabled:opacity-40'
 
-/** `compact` packs the controls into one wrapping row for the no-scroll 16:9 dashboard. */
-export function RaceControls({ compact = false }: { compact?: boolean }) {
+function SessionSpec({ session, cfg }: { session: SessionInfo; cfg: RaceConfig }) {
   const t = useT()
-  const btn = compact ? btnCompact : btnFull
-  const field = compact ? fieldCompact : fieldFull
+  const amount =
+    cfg.mode === 'laps' ? t('ev.laps_count', { count: cfg.target_laps }) : cfg.mode === 'timed' ? formatClock(cfg.duration_s * 1000) : null
+  return (
+    <div className="flex min-w-0 flex-1 flex-col justify-center" data-testid="session-spec">
+      <span className="text-sm text-dim">{t('ev.runner')}</span>
+      <span className="truncate text-2xl font-black">{session.name || t(`ev.kind.${session.kind}`)}</span>
+      <span>
+        {t(`rc.choice.${cfg.mode}`)}
+        {amount && `, ${amount}`}
+      </span>
+    </div>
+  )
+}
+
+/**
+ * Race control: one strip that shows what the moment needs, with one large action. Before the
+ * start: what to drive, who drives, START. Racing: clock, pace car and, set apart, STOP.
+ * Afterwards: the same race again or a new one. Events only show their session.
+ */
+export function RaceControls() {
+  const t = useT()
   const race = useStore((s) => s.race)
-  const defaults = useStore((s) => s.settings?.race)
+  const settings = useStore((s) => s.settings)
   const override = useStore((s) => s.raceOverride)
+  const resultOpen = useStore((s) => s.resultOpen)
+  const connected = useStore((s) => s.connection.status === 'connected')
   const mode = useStore(selectedMode)
-  const editable = canEditRaceConfig(race)
   const [busy, setBusy] = useState(false)
-  const active = isRaceActive(race)
   // While an event runs, the backend already holds the current session's spec as the race
   // config (also used by a START pressed on the CU): show it read-only, start without a body.
   const session = race.session ?? null
-  // While a race is live, show the config it actually runs with.
-  const cfg = effectiveRaceConfig(race, defaults, override)
-  const racing = race.phase === 'running' || race.phase === 'paused'
+  const cfg = effectiveRaceConfig(race, settings?.race, override)
 
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true)
@@ -47,138 +65,168 @@ export function RaceControls({ compact = false }: { compact?: boolean }) {
     await guarded(fn)
     setBusy(false)
   }
-  const numInput = (key: 'target_laps' | 'duration_s', v: string) => {
-    const n = Math.max(1, Math.floor(Number(v) || 1))
-    setRaceAmount({ [key]: n })
+
+  let body
+  if ((race.phase === 'running' || race.phase === 'paused') && !race.free_run) {
+    const paused = race.phase === 'paused'
+    const reason = race.pause_reason ?? 'pace_car'
+    const pace = race.pace_car_out || (paused && reason === 'pace_car')
+    const swap = (
+      <button
+        type="button"
+        data-testid="pace-swap"
+        title={t('rc.pace_swap_title')}
+        disabled={busy}
+        className="text-sm text-dim underline decoration-dotted underline-offset-4 hover:text-ink"
+        onClick={() => void run(api.swapPaceCar)}
+      >
+        {t('rc.pace_swap')}
+      </button>
+    )
+    body = (
+      <>
+        <RaceClock race={race} />
+        <div className={`flex min-w-0 flex-1 flex-col justify-center ${paused ? 'basis-48' : 'basis-0'}`} role="status">
+          {paused && (
+            <>
+              <span className="text-2xl font-black leading-tight text-amber" data-testid="pause-reason">
+                {t(`rc.paused.${reason}`)}
+              </span>
+              <span className="text-dim">{t(`rc.paused.${reason}_hint`)}</span>
+            </>
+          )}
+        </div>
+        <div className="ml-auto flex max-[599px]:w-full max-[599px]:gap-3">
+          {(!paused || reason === 'pace_car') && (
+            <div className="flex flex-col items-center gap-1 max-[599px]:flex-1 min-[600px]:justify-center">
+              {paused ? (
+                <button
+                  type="button"
+                  data-testid="resume"
+                  className={`${primary} w-full bg-go text-black`}
+                  disabled={busy}
+                  onClick={() => void run(api.paceCar)}
+                >
+                  {t('rc.resume')}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="pace-car"
+                  className="big-action rounded-lg bg-amber px-6 text-xl font-black uppercase leading-tight tracking-wide text-black disabled:opacity-40 max-[599px]:w-full max-[599px]:px-2"
+                  disabled={busy}
+                  onClick={() => void run(api.paceCar)}
+                >
+                  {t(pace ? 'rc.pace_car_in' : 'rc.pace_car')}
+                </button>
+              )}
+              {swap}
+            </div>
+          )}
+          <div className="flex max-[599px]:flex-1 min-[600px]:items-center min-[600px]:ml-4 min-[600px]:border-l min-[600px]:border-line min-[600px]:pl-6">
+            <ConfirmButton
+              testId="stop"
+              label={t('rc.stop')}
+              confirmLabel={t('rc.stop_confirm')}
+              className="big-action w-40 rounded-lg border-2 border-signal px-3 text-xl font-black uppercase leading-tight tracking-wide text-signal disabled:opacity-40 max-[599px]:w-full"
+              armedClass="bg-signal !text-base text-white"
+              disabled={busy}
+              onConfirm={() => void run(api.stopRace)}
+            />
+          </div>
+        </div>
+      </>
+    )
+  } else if (race.phase === 'finished') {
+    const free = wasFreeRun({ race, settings })
+    body = (
+      <>
+        <RaceClock race={race} />
+        <p className="min-w-0 flex-1 basis-48 self-center text-dim" data-testid="still-drive">
+          {t('rc.still_drive')}
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          {!resultOpen && race.cars.some((c) => c.position !== null) && (
+            <button
+              type="button"
+              data-testid="show-result"
+              className={secondary}
+              onClick={() => useStore.getState().setResultOpen(true)}
+            >
+              {t('rc.show_result')}
+            </button>
+          )}
+          <WhoButton className={secondary} />
+          <button type="button" data-testid="new-race" className={secondary} disabled={busy} onClick={() => void run(api.resetRace)}>
+            {t('rc.new_race')}
+          </button>
+        </div>
+        <button
+          type="button"
+          data-testid="rematch"
+          className={`${primary} self-center bg-go text-black`}
+          disabled={busy || !connected}
+          onClick={() => void run(rematch)}
+        >
+          {t(free ? 'rc.free.again' : 'rc.rematch')}
+        </button>
+      </>
+    )
+  } else {
+    const starting = race.phase === 'starting'
+    const free = !session && mode === 'free'
+    body = (
+      <>
+        {session ? (
+          <SessionSpec session={session} cfg={cfg} />
+        ) : (
+          <RacePicker mode={mode} cfg={cfg} disabled={!canEditRaceConfig(race)} />
+        )}
+        <WhoButton className={`${secondary} max-[599px]:w-full min-[1200px]:w-28 min-[600px]:max-[1199px]:flex-1`} />
+        {free || race.free_run ? (
+          <div className="flex flex-1 basis-44 flex-col items-start justify-center gap-1">
+            {race.free_run ? (
+              <span className="flex items-baseline gap-3" role="status">
+                <span className="font-black text-go">{t('rc.free.running')}</span>
+                <span className="num text-xl">{formatClock(race.race_time_ms)}</span>
+              </span>
+            ) : (
+              <span role="status" className="leading-snug">
+                <span className="block text-lg font-black text-go">{t('rc.free.ready')}</span>
+                <span className="text-sm text-dim">{t('rc.free.ready_hint')}</span>
+              </span>
+            )}
+            {race.free_run && (
+              <button type="button" data-testid="end-free" className={secondary} disabled={busy} onClick={() => void run(api.stopRace)}>
+                {t('rc.free.end')}
+              </button>
+            )}
+          </div>
+        ) : null}
+        {!free && (
+          <button
+            type="button"
+            data-testid="start"
+            className={`${primary} bg-go text-black min-[1200px]:w-44 ${starting ? '!text-xl' : '!text-3xl'}`}
+            disabled={busy || !connected || (starting && !race.start_aborted)}
+            onClick={() => void run(startRace)}
+          >
+            {t(starting ? (race.start_aborted ? 'rc.start_again' : 'rc.starting') : 'rc.start')}
+          </button>
+        )}
+      </>
+    )
   }
 
   return (
     <section
-      className={`rounded-lg border border-line bg-panel ${compact ? 'flex flex-wrap items-end gap-3 p-2' : 'p-4'}`}
+      data-phase={race.phase}
+      className={`flex flex-wrap items-stretch gap-x-4 gap-y-3 rounded-lg border bg-panel p-3 min-[1200px]:min-h-[7.25rem] min-[1200px]:flex-nowrap ${
+        race.phase === 'starting' ? 'border-signal' : race.phase === 'paused' ? 'border-amber' : 'border-line'
+      }`}
       aria-label={t('controls.title')}
     >
-      {session ? (
-        <dl
-          className={`flex flex-wrap items-end gap-4 ${compact ? '' : 'mb-3'}`}
-          aria-label={t('ev.runner')}
-          data-testid="session-spec"
-        >
-          <div className="flex flex-col gap-1">
-            <dt className="text-xs uppercase tracking-widest text-dim">{t('ev.runner')}</dt>
-            <dd className={`${field} border-transparent`}>
-              {session.name || t(`ev.kind.${session.kind}`)}
-            </dd>
-          </div>
-          <div className="flex flex-col gap-1">
-            <dt className="text-xs uppercase tracking-widest text-dim">{t('controls.mode')}</dt>
-            <dd className={`${field} border-transparent`}>{t(`mode.${cfg.mode}`)}</dd>
-          </div>
-          {cfg.mode === 'laps' && (
-            <div className="flex flex-col gap-1">
-              <dt className="text-xs uppercase tracking-widest text-dim">{t('controls.laps')}</dt>
-              <dd className={`${field} border-transparent`}>{cfg.target_laps}</dd>
-            </div>
-          )}
-          {cfg.mode === 'timed' && (
-            <div className="flex flex-col gap-1">
-              <dt className="text-xs uppercase tracking-widest text-dim">
-                {t('controls.duration')}
-              </dt>
-              <dd className={`${field} border-transparent`}>{cfg.duration_s}</dd>
-            </div>
-          )}
-        </dl>
-      ) : (
-        <div className={`flex flex-wrap items-end gap-4 ${compact ? '' : 'mb-3'}`}>
-          <div className="flex flex-col gap-1 text-xs uppercase tracking-widest text-dim">
-            {t('controls.mode')}
-            <div
-              role="radiogroup"
-              aria-label={t('controls.mode')}
-              className="flex overflow-hidden rounded-md border border-line"
-            >
-              {RACE_CHOICES.map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  role="radio"
-                  aria-checked={mode === m}
-                  disabled={!editable}
-                  title={m === 'free' ? t('controls.free_hint') : undefined}
-                  className={`${compact ? 'px-2 py-1.5 text-sm' : 'px-3 py-2.5 text-base'} font-bold normal-case tracking-normal transition disabled:cursor-not-allowed ${
-                    mode === m ? 'bg-amber text-black' : 'bg-panel-2 text-ink hover:text-amber disabled:opacity-35'
-                  }`}
-                  onClick={() => void selectRaceMode(m)}
-                >
-                  {t(`mode.${m}`)}
-                </button>
-              ))}
-            </div>
-          </div>
-          {mode === 'laps' && (
-            <label className="flex flex-col gap-1 text-xs uppercase tracking-widest text-dim">
-              {t('controls.laps')}
-              <input
-                className={`${field} w-24`}
-                type="number"
-                min={1}
-                max={999}
-                value={cfg.target_laps}
-                disabled={!editable}
-                onChange={(e) => numInput('target_laps', e.target.value)}
-              />
-            </label>
-          )}
-          {mode === 'timed' && (
-            <label className="flex flex-col gap-1 text-xs uppercase tracking-widest text-dim">
-              {t('controls.duration')}
-              <input
-                className={`${field} w-28`}
-                type="number"
-                min={10}
-                value={cfg.duration_s}
-                disabled={!editable}
-                onChange={(e) => numInput('duration_s', e.target.value)}
-              />
-            </label>
-          )}
-        </div>
-      )}
-      {!session && mode === 'free' && !race.free_run && (
-        <p className={`text-sm text-dim ${compact ? 'w-0 min-w-full' : 'mb-3'}`} role="status">
-          {t(race.phase === 'finished' ? 'controls.free_finished' : 'controls.free_hint')}
-        </p>
-      )}
-      <div className="flex flex-wrap gap-3">
-        <button
-          className={`${btn} bg-go text-black`}
-          disabled={active || busy || (!session && mode === 'free')}
-          onClick={() => void run(() => startRace())}
-        >
-          {t('controls.start')}
-        </button>
-        <button
-          className={`${btn} bg-signal text-white`}
-          disabled={(!active && !race.free_run) || busy}
-          onClick={() => void run(() => api.stopRace())}
-        >
-          {t('controls.stop')}
-        </button>
-        <button
-          className={`${btn} bg-amber text-black`}
-          disabled={!racing || busy}
-          onClick={() => void run(() => api.paceCar())}
-        >
-          {race.phase === 'paused' ? t('controls.pace_car_off') : t('controls.pace_car')}
-        </button>
-        <button
-          className={`${btn} border border-line bg-panel-2 text-ink`}
-          disabled={busy}
-          onClick={() => void run(() => api.resetRace())}
-        >
-          {t('controls.reset')}
-        </button>
-      </div>
+      {body}
     </section>
   )
 }

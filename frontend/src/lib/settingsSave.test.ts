@@ -24,17 +24,29 @@ describe('saveSettings', () => {
     expect(useStore.getState().language).toBe('it')
   })
 
-  it('does not send the response-only keys field', async () => {
+  it('keeps what another device saved since the settings were loaded', async () => {
     const srv = fakeSettingsServer(settingsResponse())
     vi.stubGlobal('fetch', srv.fetchMock)
+    srv.edit({ free_timing: true })
+    await saveSettings((s) => ({ ...s, ui_language: 'de' }))
+    expect(srv.current()).toMatchObject({ free_timing: true, ui_language: 'de' })
+  })
+
+  it('does not send the response-only fields', async () => {
+    const srv = fakeSettingsServer(settingsResponse({ first_run: true, commentary_language_fixed: false }))
+    vi.stubGlobal('fetch', srv.fetchMock)
     await saveSettings((s) => s)
-    expect(srv.puts[0]).not.toHaveProperty('keys')
+    for (const k of ['keys', 'first_run', 'commentary_language_fixed']) expect(srv.puts[0]).not.toHaveProperty(k)
   })
 
   it('a failed save does not block the next one', async () => {
     const srv = fakeSettingsServer(settingsResponse())
-    const failing = vi.fn().mockResolvedValueOnce(new Response('{}', { status: 422 }))
-    failing.mockImplementation(srv.fetchMock)
+    let fail = true
+    const failing = vi.fn(async (url: string, init?: RequestInit) => {
+      if (!fail || init?.method !== 'PUT') return srv.fetchMock(url, init)
+      fail = false
+      return new Response('{}', { status: 422 })
+    })
     vi.stubGlobal('fetch', failing)
     await expect(saveSettings((s) => s)).rejects.toThrow()
     await expect(saveSettings((s) => s)).resolves.not.toBeNull()

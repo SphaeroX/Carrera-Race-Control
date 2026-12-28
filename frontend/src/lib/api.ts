@@ -1,6 +1,19 @@
 import type {
   BestLapEntry,
+  CarConfig,
   ConnectionInfo,
+  ControllerStatus,
+  Driver,
+  EventProgram,
+  EventState,
+  ExportBundle,
+  ExportSection,
+  GarageCar,
+  ImportReport,
+  Language,
+  LayoutDraft,
+  Logo,
+  PairingState,
   RaceConfig,
   RaceDetail,
   RaceState,
@@ -9,21 +22,9 @@ import type {
   Settings,
   SettingsResponse,
   Snapshot,
-  TrackMode,
   TrackLayout,
-  LayoutDraft,
-  Driver,
-  EventProgram,
-  EventState,
-  ExportBundle,
-  ExportSection,
-  ImportReport,
-  Logo,
+  TrackMode,
   TrackRecordInfo,
-  CarConfig,
-  ControllerStatus,
-  GarageCar,
-  PairingState,
 } from './types'
 
 /**
@@ -81,6 +82,8 @@ export const api = {
   stopRace: () => request<RaceState>('POST', '/api/race/stop'),
   resetRace: () => request<RaceState>('POST', '/api/race/reset'),
   paceCar: () => request<RaceState>('POST', '/api/race/pace-car'),
+  /** Flip only the app's idea of the pace car (somebody used the button on the CU). */
+  swapPaceCar: () => request<RaceState>('POST', '/api/race/pace-car/swap'),
   /** Marshal: report a car off the track / back on track (docs/PROTOCOL.md "Incidents"). */
   reportIncident: (address: number) => request<RaceState>('POST', `/api/race/incidents/${address}`),
   clearIncident: (address: number) => request<RaceState>('POST', `/api/race/incidents/${address}/clear`),
@@ -88,6 +91,7 @@ export const api = {
   putSettings: (s: Settings) => request<SettingsResponse>('PUT', '/api/settings', s),
   races: () => request<{ races: RaceSummary[] }>('GET', '/api/races'),
   race: (id: number) => request<RaceDetail>('GET', `/api/races/${id}`),
+  deleteRace: (id: number) => request<{ races: RaceSummary[] }>('DELETE', `/api/races/${id}`),
   exportUrl: (id: number, format: 'csv' | 'json') => `/api/races/${id}/export?format=${format}`,
   bestLaps: (layout: string) =>
     request<{ layout: string; laps: BestLapEntry[] }>('GET', `/api/best-laps?layout=${encodeURIComponent(layout)}`),
@@ -133,7 +137,7 @@ export const api = {
   armNextCrossing: (driver_id: string) =>
     request<{ armed: boolean }>('POST', '/api/event/assign-next-crossing', { driver_id }),
   cancelNextCrossing: () => request<{ armed: boolean }>('DELETE', '/api/event/assign-next-crossing'),
-  transcribe: (body: { audio_base64: string; media_type: string; language: 'en' | 'it' }) =>
+  transcribe: (body: { audio_base64: string; media_type: string; language: Language }) =>
     request<{ text: string; name_guess: string | null }>('POST', '/api/event/transcribe', body),
   programs: () => request<{ programs: EventProgram[] }>('GET', '/api/programs'),
   saveProgram: (p: EventProgram) =>
@@ -142,7 +146,8 @@ export const api = {
     request<{ programs: EventProgram[] }>('DELETE', `/api/programs/${encodeURIComponent(id)}`),
   event: () => request<EventState>('GET', '/api/event'),
   startEvent: (program_id: string) => request<EventState>('POST', '/api/event/start', { program_id }),
-  nextSession: () => request<EventState>('POST', '/api/event/next'),
+  /** Leave `session_id`; when another device already moved on, nothing changes. */
+  nextSession: (session_id: string) => request<EventState>('POST', '/api/event/next', { session_id }),
   stopEvent: () => request<EventState>('POST', '/api/event/stop'),
   exportBundle: (sections: ExportSection[]) =>
     request<ExportBundle>('POST', '/api/export', { sections }),
@@ -152,7 +157,7 @@ export const api = {
     image_base64: string
     media_type: 'image/jpeg' | 'image/png' | 'image/webp'
     name: string
-    language: 'en' | 'it'
+    language: Language
   }) => request<LayoutDraft>('POST', '/api/layouts/from-photo', body),
   // ---- controller settings, pairing, garage (docs/PROTOCOL.md "Roadmap wave 2")
   controllers: () => request<{ controllers: ControllerStatus[] }>('GET', '/api/controllers'),

@@ -13,7 +13,7 @@ import {
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { BackendSidecar } from './backend'
-import { dict, getLang, langFromLocale, setLang, t } from './i18n'
+import { dict, getLang, isLang, langFromLocale, setLang, t } from './i18n'
 import { GROUPS, FIELDS, isSecret, type FieldSpec } from './config-schema'
 import { dataDir, getConfigStatus, importDotenv, saveConfig } from './config'
 import type {
@@ -322,9 +322,12 @@ async function syncLanguageFromApp(): Promise<void> {
     const body = (await res.json()) as {
       ui_language?: string
       settings?: { ui_language?: string }
+      first_run?: boolean
     }
+    // Nothing saved yet: ui_language is only the built-in default, the OS locale knows better.
+    if (body.first_run) return
     const lang = body.ui_language ?? body.settings?.ui_language
-    if (lang === 'it' || lang === 'en') {
+    if (isLang(lang)) {
       setLang(lang)
       buildMenu()
     }

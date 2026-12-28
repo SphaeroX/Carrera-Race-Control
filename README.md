@@ -2,7 +2,7 @@
 
 Local race control for a Carrera Digital 124/132 slot car track. It talks to the Control Unit (CU) over Bluetooth LE (or serial), turns the raw timing data into laps, positions and race events, shows them in a live web dashboard, and has an AI commentator that speaks the action through ElevenLabs text to speech.
 
-Everything also works without a track thanks to a built-in simulator. The interface and the commentary are available in English and Italian.
+Everything also works without a track thanks to a built-in simulator. The interface and the commentary are available in English, Italian and German.
 
 This is an unofficial tool. See the [trademark notice](#trademarks).
 
@@ -10,12 +10,12 @@ This is an unofficial tool. See the [trademark notice](#trademarks).
 
 ## Download
 
-Desktop builds are attached to every [release](https://github.com/Fabrimat/Carrera-Race-Control/releases): Windows installers (x64 and ARM64), macOS (`.dmg` / `.zip`, Intel and Apple Silicon) and Linux (`.AppImage` / `.deb`, x64 and ARM64). See [Desktop app](#desktop-app-windows-macos-linux).
+Desktop builds are attached to every [release](https://github.com/Fabrimat/Carrera-Race-Control/releases): Windows installers (x64 and ARM64) and Linux (`.AppImage` / `.deb`, x64 and ARM64). See [Desktop app](#desktop-app-windows-macos-linux).
 
 ## Features
 
 - **Live timing**: position, laps, last and best lap (purple for the overall best), gaps, sector times with Check Lanes, fuel bar, pit badge, animated position changes, track records per layout and a ranking of every driver's best lap.
-- **Race control**: free practice, N laps, timed race; start lights, stop, reset, pace car. The "Free" mode records laps without pressing Start; the mode chosen on the dashboard also applies to START on the Control Unit. Fits a 16:9 screen without scrolling.
+- **Race control**: free practice, N laps, timed race; start lights, stop, reset, pace car. The "Free" mode records laps without pressing Start; the mode chosen on the dashboard also applies to START on the Control Unit. When the time is up (or the leader is home) everybody finishes the lap they are on; a race stopped early has no invented winner. Fits a 16:9 screen without scrolling.
 - **Track map**: draw the layout in the editor or turn a photo of the track into a map with AI; cars move along it live, estimated between sensor crossings.
 - **TV mode** (`#/tv`): F1-style broadcast graphics for a second screen: timing tower, banners for overtakes, fastest laps, false starts, incidents and session results. The desktop app opens it fullscreen on another monitor.
 - **AI commentator**: lines written live by an LLM (Anthropic or OpenAI) or from templates, spoken with ElevenLabs; a priority director so it never talks over itself; character budgets.
@@ -29,7 +29,7 @@ Desktop builds are attached to every [release](https://github.com/Fabrimat/Carre
 - **Responsive**: 16:9 control panel, ultrawide and 4K layouts, tablets, and a phone "pit wall".
 - Race history with CSV and JSON export; raw session recording and replay.
 - Robust connection handling: reconnect with backoff, clear error messages (for example "close the Carrera app").
-- Interface and commentary in English and Italian. A built-in simulator for everything without a track.
+- Interface and commentary in English, Italian and German. A built-in simulator for everything without a track.
 
 ## Screenshots
 
@@ -131,11 +131,11 @@ npm run dev        # builds the shell, starts the local backend (uv run python -
 npm run dist       # frontend build + PyInstaller backend + installer for the host OS
 ```
 
-`npm run dist` builds for the host OS and architecture (`x64` or `arm64`; PyInstaller cannot cross-compile, so build each OS on that OS) into `desktop/release/`: Windows `Carrera-Race-Control-Setup-<version>-<arch>.exe`, macOS `Carrera-Race-Control-<version>-mac-<arch>.dmg` and `.zip`, Linux `Carrera-Race-Control-<version>-linux-<arch>.AppImage` and `.deb`. The installer (English or Italian, from the Windows language) lets you install for the current user only (no admin rights) or for all users, and choose the installation folder; it creates desktop and Start menu shortcuts. The PyInstaller step alone is `npm run build:backend` (output in `backend/build/pyi-dist/`, spec in `backend/packaging/`). The backend also accepts `--host` and `--port` (`python -m app --port 9000`). `npm run smoke` launches the app with Playwright and checks the backend, the TV window, the configuration window and that no backend process is left.
+`npm run dist` builds for the host OS and architecture (`x64` or `arm64`; PyInstaller cannot cross-compile, so build each OS on that OS) into `desktop/release/`: Windows `Carrera-Race-Control-Setup-<version>-<arch>.exe`, macOS `Carrera-Race-Control-<version>-mac-<arch>.dmg` and `.zip`, Linux `Carrera-Race-Control-<version>-linux-<arch>.AppImage` and `.deb`. The installer (English, Italian or German, from the Windows language) lets you install for the current user only (no admin rights) or for all users, and choose the installation folder; it creates desktop and Start menu shortcuts. The PyInstaller step alone is `npm run build:backend` (output in `backend/build/pyi-dist/`, spec in `backend/packaging/`). The backend also accepts `--host` and `--port` (`python -m app --port 9000`). `npm run smoke` launches the app with Playwright and checks the backend, the TV window, the configuration window and that no backend process is left.
 
 **TV window.** Menu Window, "Open TV window" (or Ctrl+Shift+T) opens `#/tv` fullscreen and frameless on another monitor: the default is the first non-primary display, "Open TV window on..." lists all displays and remembers the choice. Esc leaves fullscreen, Ctrl+Shift+W (or Ctrl+Shift+T again) closes it. Only one TV window exists, the mouse cursor hides after 3 s, and if the monitor is unplugged the window moves back to the primary display. The page can do the same through `window.carreraDesktop` (`openTvWindow(displayId?)`, `listDisplays()`, `closeTvWindow()`, `setKeys()`, `getKeysStatus()`); the types are in `desktop/types/carrera-desktop.d.ts`.
 
-**Configuration.** There is no `.env` in the packaged app: File, "Configuration..." (also reachable from the page with `carreraDesktop.openConfig()`) edits every variable of `.env.example` in English or Italian, grouped as API keys, voice and models, track, simulator, commentary, network and advanced. Empty fields use the default shown in the field, with a "Reset to default" link; values are validated like the backend does (types, ranges, comma separated lists). Secrets (`*_API_KEY`) are encrypted with Electron `safeStorage` (Windows DPAPI, tied to your Windows user) in `keys.enc.json` and only shown as configured or not, with replace and remove; everything else is in `config.json`. All values reach the backend only through its process environment, never the dashboard or TV windows, and are never logged. Saving restarts the backend. `DATA_DIR` is managed by the app (read-only, with an "Open folder" button). The app's own address is always added to `ALLOWED_HOSTS` and `CORS_ORIGINS`. If secure storage is unavailable, secrets are not stored. File, "Import from .env file..." migrates an existing `.env` once (secrets are stored encrypted, the file is not kept). The field list is one table, `desktop/src/config-schema.ts`; `npm run check:env` (part of `npm run build`) fails when `.env.example` or `AppConfig` has a variable missing from it, so add one line there for every new variable.
+**Configuration.** There is no `.env` in the packaged app: File, "Configuration..." (also reachable from the page with `carreraDesktop.openConfig()`) edits every variable of `.env.example` in English, Italian or German, grouped as API keys, voice and models, track, simulator, commentary, network and advanced. Empty fields use the default shown in the field, with a "Reset to default" link; values are validated like the backend does (types, ranges, comma separated lists). Secrets (`*_API_KEY`) are encrypted with Electron `safeStorage` (Windows DPAPI, tied to your Windows user) in `keys.enc.json` and only shown as configured or not, with replace and remove; everything else is in `config.json`. All values reach the backend only through its process environment, never the dashboard or TV windows, and are never logged. Saving restarts the backend. `DATA_DIR` is managed by the app (read-only, with an "Open folder" button). The app's own address is always added to `ALLOWED_HOSTS` and `CORS_ORIGINS`. If secure storage is unavailable, secrets are not stored. File, "Import from .env file..." migrates an existing `.env` once (secrets are stored encrypted, the file is not kept). The field list is one table, `desktop/src/config-schema.ts`; `npm run check:env` (part of `npm run build`) fails when `.env.example` or `AppConfig` has a variable missing from it, so add one line there for every new variable.
 
 **Per-OS notes.**
 
@@ -146,9 +146,9 @@ npm run dist       # frontend build + PyInstaller backend + installer for the ho
 **Where data lives.** Windows `%APPDATA%\Carrera Race Control\`, macOS `~/Library/Application Support/Carrera Race Control/`, Linux `~/.config/Carrera Race Control/` (Electron `userData`): `data\` (SQLite database and TTS cache, the `DATA_DIR` of the backend), `logs\backend.log`, `keys.enc.json`, `config.json`, `desktop-prefs.json` (chosen TV display). The File menu opens the data and logs folders. If the backend crashes it is restarted with a growing delay and the window shows a status page meanwhile. 
 ### CI builds
 
-`.github/workflows/desktop.yml` builds the desktop app for Windows **x64** (`windows-latest`) and **ARM64** (`windows-11-arm`), macOS **x64** (`macos-15-intel`) and **arm64** (`macos-14`), and Linux **x64** (`ubuntu-latest`) and **arm64** (`ubuntu-24.04-arm`) on every push to `main` that touches `desktop/`, `backend/` or `frontend/`, on pull requests, on `v*` tags, when a release is published and on manual runs. Backend and frontend tests run on the x64 job. Jobs are independent (a failing macOS or Linux job does not block the Windows installers). Download the files from the run's **Artifacts** (`Carrera-Race-Control-Setup-x64` / `-arm64`, `Carrera-Race-Control-macOS-x64` / `-arm64`, `Carrera-Race-Control-Linux-x64` / `-arm64`).
+`.github/workflows/desktop.yml` builds the desktop app for Windows **x64** (`windows-latest`) and **ARM64** (`windows-11-arm`), and Linux **x64** (`ubuntu-latest`) and **arm64** (`ubuntu-24.04-arm`) on every push to `main` that touches `desktop/`, `backend/` or `frontend/`, on pull requests, on `v*` tags, when a release is published and on manual runs. macOS is not built there; run `npm run dist` on a Mac for that. Backend and frontend tests run on the x64 job. Jobs are independent (a failing Linux job does not block the Windows installers). Download the files from the run's **Artifacts** (`Carrera-Race-Control-Setup-x64` / `-arm64`, `Carrera-Race-Control-Linux-x64` / `-arm64`).
 
-**Releases.** Push a tag (`git tag v0.2.0 && git push origin v0.2.0`) or publish a release in the GitHub UI or with `gh release create`: every installer and package is attached to that release (it is created if missing, existing assets are replaced, so running both triggers is safe). The installer version is the tag without the leading `v`.
+**Releases.** Push a tag (`git tag v0.2.0 && git push origin v0.2.0`) or publish a release in the GitHub UI or with `gh release create`: every installer and package is attached to that release (it is created if missing, existing assets are replaced, so running both triggers is safe). The installer version is the tag without the leading `v`. The text of the release comes from `docs/releases/<tag>.md` if that file exists.
 
 **ARM64.** PyInstaller cannot cross-compile, so the ARM64 installer is built natively on an ARM64 runner with ARM64 Python and Electron. `windows-11-arm` is a GitHub-hosted runner for public and private repositories (private repositories use the plan's minutes). To use another runner, set the repository variable `ARM64_RUNNER`. `windows-curses` (only used by carreralib's terminal UI) has no ARM64 wheel, so it is skipped there; the app never uses it. Locally: `npm run dist:arm64` on an ARM64 PC, `npm run dist:x64` on x64.
 
@@ -181,7 +181,7 @@ uv run python -m app.track.console --simulator          # same tool against the 
 
 The console prints every timer and status message plus computed lap times. Add `--start` to press START after connecting.
 
-In the web UI, choose "Bluetooth (BLE)" or "Serial", press Scan, select the device and Connect. BLE and serial connections are only made on request, never automatically at startup.
+In the web UI, choose "Bluetooth (BLE)" or "Serial", press Scan, select the device and Connect. By default BLE and serial connections are only made on request, because the CU accepts a single BLE client; with "connect automatically" switched on (`track.auto_connect`) the app connects to the saved track at launch.
 
 On macOS the BLE address is a CoreBluetooth UUID instead of a MAC address; use whatever the scan prints.
 
@@ -206,9 +206,9 @@ Set variables in the environment or in a `.env` file at the repo root or in `bac
 | `ELEVENLABS_MODEL_ID` | `eleven_flash_v2_5` | TTS model override. |
 | `ANTHROPIC_API_KEY` | none | Enables LLM written color lines (turn them on in Settings). |
 | `ANTHROPIC_MODEL` | `claude-haiku-5-5` | Model used for those lines. |
-| `TRACK_MODE` | `simulator` | `simulator`, `ble` or `serial`. Only the simulator connects automatically. If unset, the mode last used in the UI is kept. |
+| `TRACK_MODE` | `simulator` | `simulator`, `ble` or `serial`. The simulator always connects at startup, `ble` and `serial` only with "connect automatically" switched on. If unset, the mode last used in the UI is kept. |
 | `TRACK_ADDRESS` | none | BLE address (or UUID on macOS) or serial port (`COM3`, `/dev/ttyUSB0`). |
-| `COMMENTARY_LANG` | `it` | Commentary language for a fresh settings database (`it` or `en`). Afterwards change it in Settings. |
+| `COMMENTARY_LANG` | unset | Commentary language for a fresh settings database (`it`, `en` or `de`). If unset, the commentary follows the interface language on the first start. Afterwards change it in Settings. |
 | `DATA_DIR` | `backend/data` | SQLite database and TTS audio cache. |
 | `SIM_CARS` | `4` | Simulated cars (1 to 6). |
 | `SIM_TIME_SCALE` | `1.0` | Simulator speed factor. |
@@ -222,7 +222,7 @@ The API has no authentication: it is meant to listen on `127.0.0.1` only (the de
 
 ## Commentary
 
-- **Language**: English or Italian, chosen independently of the UI language in Settings. Lines are built from several variants per event and spoken in natural form (times and gaps are verbalised, not read as raw milliseconds).
+- **Language**: English, Italian or German, chosen independently of the UI language in Settings. Lines are built from several variants per event and spoken in natural form (times and gaps are verbalised, not read as raw milliseconds).
 - **Voice**: ElevenLabs streaming TTS, default model Flash v2.5 (`eleven_flash_v2_5`, lowest latency, multilingual). Static phrases are cached on disk under `DATA_DIR/tts_cache`.
 - **Budgets**: a session and a monthly character budget (Settings). Over budget, or on any TTS error such as a missing key or rate limiting, the commentary silently falls back to text only.
 - **LLM (optional)**: with `ANTHROPIC_API_KEY` and "AI-written lines" enabled, every line is written live by an Anthropic Haiku model from the race situation (one short sentence, only the given facts), with the templates as instant fallback on timeout, error or rate limit. Fresh installs with a key get it enabled; existing installs must tick "AI-written lines (LLM)" in Settings once.
@@ -231,7 +231,7 @@ The API has no authentication: it is meant to listen on `127.0.0.1` only (the de
 
 ## Interface language
 
-Use the EN/IT switcher in the header. The choice is stored in the settings. The backend sends codes, not UI strings, and the frontend translates them (`frontend/src/i18n/`). Backend error `detail` messages are in English.
+Use the language switcher (EN / IT / DE) in the header. The choice is stored in the settings. The backend sends codes, not UI strings, and the frontend translates them (`frontend/src/i18n/`). Backend error `detail` messages are in English.
 
 ## Testing
 
@@ -281,7 +281,7 @@ backend/
     api/                   REST routes and the WebSocket hub
     track/                 TrackInterface, carreralib adapter, simulator, scan, console, record/replay
     race/                  models, race engine, SQLite store, CSV/JSON export
-    commentary/            events, templates (en/it), director, LLM writer, ElevenLabs TTS
+    commentary/            events, templates (en/it/de), director, LLM writer, ElevenLabs TTS
   scripts/simulate.py      console simulator run
   tests/                   pytest, including hypothesis property tests and session replay
 frontend/

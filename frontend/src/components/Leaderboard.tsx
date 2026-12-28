@@ -1,11 +1,15 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { useFormat, useT } from '../i18n/useT'
 import { api } from '../lib/api'
 import { CarLogo } from './CarLogo'
 import { guarded } from '../lib/errors'
+import { sortCars } from '../lib/liveCars'
 import { MAX_CAR_NAME, renameCar } from '../lib/settingsSave'
 import { useStore } from '../lib/store'
 import type { BestLapRecord, CarState, TrackRecordInfo } from '../lib/types'
+import { PenaltyBadge } from './RaceResult'
+
+export { sortCars }
 
 interface Props {
   cars: CarState[]
@@ -13,8 +17,8 @@ interface Props {
   trackRecord?: TrackRecordInfo | null
   fuelMode: boolean
   large?: boolean
-  /** Tighter rows on small screens (16:9 control panel); full size from 1700 px wide. */
-  dense?: boolean
+  /** The rows share the height of the parent and the text grows with them. */
+  fill?: boolean
   /** Number of sectors (1 = no Check Lanes: no sector columns). */
   numSectors?: number
   /** Overall best time of each sector (purple). */
@@ -23,16 +27,12 @@ interface Props {
   editable?: boolean
   /** Show the marshal "report off" action (race running or paused). */
   reportable?: boolean
-  /** Phone pit wall: Pos, name, laps, last lap and gap only, small text, no sectors / fuel / best. */
+  /** Phone pit wall: two lines per car, no sectors / fuel / best. */
   compact?: boolean
-}
-
-export function sortCars(cars: CarState[]): CarState[] {
-  return [...cars].sort((a, b) => {
-    const pa = a.position ?? Number.MAX_SAFE_INTEGER
-    const pb = b.position ?? Number.MAX_SAFE_INTEGER
-    return pa - pb || a.address - b.address
-  })
+  /** Cars that take no part (lib/liveCars): named in one quiet line under the table. */
+  absent?: CarState[]
+  /** The race is over: who has finished goes without saying. */
+  over?: boolean
 }
 
 /** FLIP animation: when rows change order, slide them from their old position. */
@@ -112,7 +112,7 @@ function CarName({ address, name, editable }: { address: number; name: string; e
       type="button"
       data-testid="rename-button"
       aria-label={t('leaderboard.rename', { name })}
-      className="flex min-w-0 items-baseline gap-2 text-left hover:underline"
+      className="flex min-w-0 items-center gap-2 text-left hover:underline"
       onClick={begin}
       onKeyDown={(e) => {
         if (e.key === 'F2') begin()
@@ -163,12 +163,107 @@ function SectorCell({
       data-overall={isOverall ? 'true' : 'false'}
       data-personal={isPersonal ? 'true' : 'false'}
       data-live={live !== null ? 'true' : 'false'}
-      className={`num text-right text-[0.7em] ${tone}`}
+      className={`num text-right text-[0.75em] ${tone}`}
     >
       {value !== null ? f.lap(value) : '–'}
     </span>
   )
 }
+
+/** The sectors as coloured pips where there is no room for the times. */
+function SectorPips({ car, overall }: { car: CarState; overall: (number | null)[] }) {
+  const t = useT()
+  const f = useFormat()
+  return (
+    <span role="cell" className="flex justify-end gap-1" data-testid="sector-pips">
+      {car.last_sectors.map((last, i) => {
+        const live = car.current_sectors[i] ?? null
+        const v = live ?? last
+        const tone =
+          v === null ? 'bg-line' : v === overall[i] ? 'bg-purple' : v === car.best_sectors[i] ? 'bg-go' : live === null ? 'bg-line' : 'bg-dim'
+        return <span key={i} title={`${t('sectors.s', { n: i + 1 })} ${f.lap(v)}`} className={`h-[1.1em] w-1.5 rounded-sm ${tone}`} />
+      })}
+    </span>
+  )
+}
+
+const badge = 'whitespace-nowrap rounded px-1.5 text-[max(0.75rem,0.65em)] font-bold leading-relaxed'
+
+/** What is going on with a car: only what applies takes room. */
+function Status({ car: c, record, over }: { car: CarState; record: boolean; over: boolean }) {
+  const t = useT()
+  const name = c.driver_name || c.name
+  return (
+    <>
+      {c.incident && (
+        <span data-testid="incident-badge" className={`${badge} bg-gold text-black`} title={t('incident.marker', { name })}>
+          {t('incident.badge')}
+        </span>
+      )}
+      {c.in_pit && (
+        <span data-testid="pit-badge" className={`${badge} bg-amber text-black`}>
+          {t('leaderboard.pit')}
+        </span>
+      )}
+      {(c.penalty_ms ?? 0) > 0 && <PenaltyBadge ms={c.penalty_ms} />}
+      {(c.incidents ?? 0) > 0 && (
+        <span
+          data-testid="incident-count"
+          className={`${badge} border border-gold text-gold`}
+          title={t('incident.count', { count: c.incidents })}
+        >
+          ⚑ {c.incidents}
+        </span>
+      )}
+      {record && (
+        <span data-testid="record-badge" className={`${badge} bg-gold text-black`} title={t('record.title')}>
+          {t('leaderboard.record')}
+        </span>
+      )}
+      {c.finished && !over && (
+        <span
+          role="img"
+          data-testid="finished-flag"
+          aria-label={t('rc.board.finished', { name })}
+          title={t('rc.board.finished', { name })}
+          className="chequered h-[1.1em] w-[1.4em] rounded-sm [background-size:0.55em_0.55em]"
+        />
+      )}
+    </>
+  )
+}
+
+function ReportButton({ car: c }: { car: CarState }) {
+  const t = useT()
+  return (
+    <button
+      type="button"
+      data-testid="report-off"
+      title={t('incident.report_title')}
+      aria-label={t('incident.report_aria', { name: c.driver_name || c.name })}
+      className="flex w-11 items-center justify-center self-stretch rounded text-lg leading-none text-dim hover:bg-gold/15 hover:text-gold focus-visible:text-gold"
+      onClick={() => void guarded(() => api.reportIncident(c.address))}
+    >
+      <span aria-hidden>⚑</span>
+    </button>
+  )
+}
+
+/** Width in px, null until measured (or where nothing measures it: then all columns are shown). */
+function useWidth() {
+  const ref = useRef<HTMLDivElement>(null)
+  const [width, setWidth] = useState<number | null>(null)
+  useEffect(() => {
+    if (!ref.current || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(([e]) => setWidth(Math.round(e.contentRect.width)))
+    ro.observe(ref.current)
+    return () => ro.disconnect()
+  }, [])
+  return { ref, width }
+}
+
+/** Below this many rem per row the sector times give way to coloured pips. */
+const SECTOR_TIMES_MIN_REM = 58
 
 export function Leaderboard({
   cars,
@@ -176,160 +271,181 @@ export function Leaderboard({
   trackRecord = null,
   fuelMode,
   large = false,
-  dense = false,
+  fill = false,
   editable = false,
   reportable = false,
   numSectors = 1,
   bestSectors = [],
   compact = false,
+  absent = [],
+  over = false,
 }: Props) {
   const t = useT()
   const f = useFormat()
   const rows = sortCars(cars)
-  const ref = useFlip(rows.map((c) => c.address).join(','))
+  const flip = useFlip(rows.map((c) => c.address).join(','))
+  const { ref, width } = useWidth()
+  const rem = typeof window === 'undefined' ? 16 : parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
   const sectors = numSectors > 1 && !compact ? numSectors : 0
+  const pips = sectors > 0 && width !== null && width < SECTOR_TIMES_MIN_REM * rem
   const showFuel = fuelMode && !compact
+  const num = `minmax(max-content, ${width !== null && width < 1100 ? 0.1 : 0.4}fr)`
+  // The name keeps at least 9rem whatever else is on; every other column is as wide as its content.
   const cols = compact
-    ? 'grid-cols-[1.5rem_minmax(4.5rem,1.6fr)_2rem_minmax(0,1fr)_minmax(0,1fr)]'
-    : sectors
-    ? ''
-    : fuelMode
-      ? 'grid-cols-[3.5rem_minmax(0,1.6fr)_4rem_1fr_1fr_1fr_8rem]'
-      : 'grid-cols-[3.5rem_minmax(0,1.6fr)_4rem_1fr_1fr_1fr]'
-  const gridStyle = sectors
-    ? {
-        gridTemplateColumns: `3.5rem minmax(0,1.6fr) 4rem 1fr 1fr ${'minmax(0,0.7fr) '.repeat(sectors)}1fr${fuelMode ? ' 8rem' : ''}`,
-      }
-    : undefined
-  const text = compact ? 'text-base' : large ? 'text-4xl' : dense ? 'text-xl min-[1700px]:text-2xl' : 'text-2xl'
-  const rowPad = dense ? 'py-1 min-[1700px]:py-2' : 'py-2'
-  const head = 'text-xs uppercase tracking-widest text-dim'
+    ? `1.75rem minmax(0,1fr) auto auto${reportable ? ' auto' : ''}`
+    : [
+        'auto minmax(9rem,1fr) auto',
+        num, // laps
+        num, // last
+        num, // best
+        pips ? 'auto' : sectors ? `repeat(${sectors}, ${num})` : '',
+        num, // gap
+        showFuel ? '4rem' : '',
+        reportable ? 'auto' : '',
+      ].join(' ')
+  const style = {
+    gridTemplateColumns: cols,
+    '--rows': rows.length,
+    '--by-width': sectors && !pips ? '2.1cqw' : '2.8cqw',
+  } as CSSProperties
+  const head = 'text-xs text-dim'
 
   if (rows.length === 0) {
     return <p className="p-6 text-dim">{t('leaderboard.empty')}</p>
   }
 
+  const numHead = (label: string) => (
+    <span role="columnheader" className="text-right">
+      {label}
+    </span>
+  )
   return (
-    <div ref={ref} role="table" aria-label={t('leaderboard.title')} className="w-full">
-      <div role="row" style={gridStyle} className={`grid ${cols} items-end ${compact ? 'gap-2' : 'gap-3'} px-3 pb-2 ${head}`}>
-        <span role="columnheader">{t('leaderboard.pos')}</span>
-        <span role="columnheader">{t('leaderboard.driver')}</span>
-        <span role="columnheader" className="text-right">{t('leaderboard.laps')}</span>
-        <span role="columnheader" className="text-right">{t('leaderboard.last')}</span>
-        {!compact && <span role="columnheader" className="text-right">{t('leaderboard.best')}</span>}
-        {Array.from({ length: sectors }, (_, i) => (
-          <span key={i} role="columnheader" className="text-right" title={t('sectors.title')}>
-            {t('sectors.s', { n: i + 1 })}
-          </span>
-        ))}
-        <span role="columnheader" className="text-right">{t('leaderboard.gap')}</span>
-        {showFuel && <span role="columnheader">{t('leaderboard.fuel')}</span>}
-      </div>
-      <div className="flex flex-col gap-2">
-        {rows.map((c) => {
-          const isBest = bestLap !== null && c.best_lap_ms !== null && c.best_lap_ms === bestLap.lap_ms
-          // The holder's best lap equals the all-time record: gold wins over the purple overall best.
-          const isRecord =
-            trackRecord !== null && c.address === trackRecord.address && c.best_lap_ms === trackRecord.lap_ms
-          let gap = '–'
-          if (c.position === 1) gap = t('leaderboard.leader')
-          else if (c.gap_to_leader_laps > 0) gap = t('gap.laps', { count: c.gap_to_leader_laps })
-          else if (c.gap_to_leader_ms !== null) gap = f.gap(c.gap_to_leader_ms)
-          return (
-            <div
-              key={c.address}
-              role="row"
-              style={{ ...gridStyle, borderLeft: `8px solid ${c.color}` }}
-              data-addr={c.address}
-              data-testid="leaderboard-row"
-              className={`grid ${cols} items-center ${compact ? 'gap-2' : 'gap-3'} rounded-md border border-line bg-panel px-3 ${rowPad} ${text}`}
-            >
-              <span role="cell" className="num font-bold">{c.position ?? '–'}</span>
-              <span role="cell" className={`flex min-w-0 items-center font-semibold ${compact ? 'gap-1 truncate' : 'gap-3'}`}>
-                {!compact && <span
-                  className="inline-block h-4 w-4 shrink-0 rounded-full"
-                  style={{ background: c.color }}
-                  aria-hidden
-                />}
-                {!compact && <CarLogo logoId={c.logo_id} size={large ? 40 : dense ? 24 : 28} />}
-                <CarName address={c.address} name={c.driver_name || c.name} editable={editable && !c.driver_name} />
-                {c.in_pit && (
-                  <span
-                    data-testid="pit-badge"
-                    className="rounded bg-amber px-2 py-0.5 text-sm font-bold text-black"
-                  >
-                    {t('leaderboard.pit')}
-                  </span>
-                )}
-                {c.incident && (
-                  <span
-                    data-testid="incident-badge"
-                    className="rounded bg-gold px-2 py-0.5 text-sm font-bold text-black"
-                    title={t('incident.marker', { name: c.driver_name || c.name })}
-                  >
-                    {t('incident.badge')}
-                  </span>
-                )}
-                {(c.incidents ?? 0) > 0 && (
-                  <span
-                    data-testid="incident-count"
-                    className="rounded border border-gold px-1.5 py-0.5 text-sm font-bold text-gold"
-                    title={t('incident.count', { count: c.incidents })}
-                  >
-                    ⚑ {c.incidents}
-                  </span>
-                )}
-                {reportable && !c.incident && !c.finished && (
-                  <button
-                    type="button"
-                    data-testid="report-off"
-                    title={t('incident.report_title')}
-                    aria-label={t('incident.report_aria', { name: c.driver_name || c.name })}
-                    className="rounded border border-line px-2 py-0.5 text-sm font-bold uppercase text-dim hover:border-gold hover:text-gold focus-visible:border-gold focus-visible:text-gold"
-                    onClick={() => void guarded(() => api.reportIncident(c.address))}
-                  >
-                    {t('incident.report')}
-                  </button>
-                )}
-                {isRecord && (
-                  <span
-                    data-testid="record-badge"
-                    className="rounded bg-gold px-2 py-0.5 text-sm font-bold text-black"
-                    title={t('record.title')}
-                  >
-                    {t('leaderboard.record')}
-                  </span>
-                )}
-                {c.finished && (
-                  <span className="rounded bg-go px-2 py-0.5 text-sm font-bold text-black">
-                    {t('leaderboard.finished')}
-                  </span>
-                )}
+    <div className={fill ? 'flex h-full min-h-0 flex-col' : ''}>
+      <div ref={ref} className={`lb ${fill ? 'lb-fill min-h-0 flex-1 overflow-y-auto overflow-x-hidden' : ''}`}>
+        <div
+          ref={flip}
+          role="table"
+          aria-label={t('leaderboard.title')}
+          style={style}
+          className={`lb-grid gap-y-1.5 ${compact ? 'gap-x-2' : 'gap-x-3'} ${large ? '!text-4xl' : ''}`}
+        >
+          <div role="row" className={`lb-row items-end px-3 ${compact ? 'sr-only' : ''} ${head}`}>
+            <span role="columnheader">{t('leaderboard.pos')}</span>
+            <span role="columnheader">{t('leaderboard.driver')}</span>
+            {!compact && (
+              <span role="columnheader">
+                <span className="sr-only">{t('rc.board.status')}</span>
               </span>
-              <span role="cell" className="num text-right">{c.laps}</span>
-              <span role="cell" className="num text-right" data-testid="last-lap">
-                {f.lap(c.last_lap_ms)}
+            )}
+            {numHead(t('leaderboard.laps'))}
+            {!compact && numHead(t('leaderboard.last'))}
+            {!compact && numHead(t('leaderboard.best'))}
+            {pips
+              ? numHead(t('sectors.s', { n: `1–${sectors}` }))
+              : Array.from({ length: sectors }, (_, i) => (
+                  <span key={i} role="columnheader" className="text-right" title={t('sectors.title')}>
+                    {t('sectors.s', { n: i + 1 })}
+                  </span>
+                ))}
+            {numHead(t('leaderboard.gap'))}
+            {showFuel && <span role="columnheader">{t('leaderboard.fuel')}</span>}
+            {reportable && (
+              <span role="columnheader">
+                <span className="sr-only">{t('rc.board.report')}</span>
               </span>
-              {!compact && <span
-                role="cell"
-                data-testid="best-lap"
-                data-best={isBest ? 'true' : 'false'}
-                data-record={isRecord ? 'true' : 'false'}
-                className={`num text-right ${isRecord ? 'font-bold text-gold' : isBest ? 'font-bold text-purple' : ''}`}
+            )}
+          </div>
+          {rows.map((c) => {
+            const isBest = bestLap !== null && c.best_lap_ms !== null && c.best_lap_ms === bestLap.lap_ms
+            // The holder's best lap equals the all-time record: gold wins over the purple overall best.
+            const isRecord =
+              trackRecord !== null && c.address === trackRecord.address && c.best_lap_ms === trackRecord.lap_ms
+            let gap = '–'
+            if (c.position === 1) gap = t('leaderboard.leader')
+            else if (c.gap_to_leader_laps > 0) gap = t('gap.laps', { count: c.gap_to_leader_laps })
+            else if (c.gap_to_leader_ms !== null) gap = f.gap(c.gap_to_leader_ms)
+            const name = c.driver_name || c.name
+            const report = reportable && (
+              <span role="cell" className="flex min-w-11 self-stretch">
+                {!c.incident && !c.finished && (c.position !== null || c.laps > 0) && <ReportButton car={c} />}
+              </span>
+            )
+            return (
+              <div
+                key={c.address}
+                role="row"
+                style={{ borderLeft: `8px solid ${c.color}` }}
+                data-addr={c.address}
+                data-testid="leaderboard-row"
+                className={`lb-row items-center rounded-md border pl-2 ${reportable ? 'pr-0' : 'pr-3'} ${
+                  c.incident ? 'border-gold bg-[#33290d]' : 'border-line bg-panel'
+                }`}
               >
-                {f.lap(c.best_lap_ms)}
-              </span>}
-              {Array.from({ length: sectors }, (_, i) => (
-                <SectorCell key={i} index={i} car={c} overall={bestSectors[i] ?? null} />
-              ))}
-              <span role="cell" className="num whitespace-nowrap text-right" data-testid="gap">{gap}</span>
-              {showFuel && (
-                <span role="cell">{c.fuel !== null ? <FuelBar fuel={c.fuel} /> : null}</span>
-              )}
-            </div>
-          )
-        })}
+                <span role="cell" className="num text-[1.2em] font-black leading-none">
+                  {c.position ?? '–'}
+                </span>
+                {compact ? (
+                  <span role="cell" className="flex min-w-0 flex-col py-1.5">
+                    <span className="truncate text-lg font-bold leading-tight">{name}</span>
+                    <span className="flex items-center gap-1.5 text-sm text-dim">
+                      <span className="num" data-testid="last-lap">
+                        {f.lap(c.last_lap_ms)}
+                      </span>
+                      <Status car={c} record={isRecord} over={over} />
+                    </span>
+                  </span>
+                ) : (
+                  <>
+                    <span role="cell" title={name} className="flex min-w-0 items-center gap-2 text-[1.1em] font-bold leading-tight">
+                      <CarLogo logoId={c.logo_id} size={large ? 40 : 28} />
+                      <CarName address={c.address} name={name} editable={editable && !c.driver_name} />
+                    </span>
+                    <span role="cell" className="flex items-center justify-end gap-1.5">
+                      <Status car={c} record={isRecord} over={over} />
+                    </span>
+                  </>
+                )}
+                <span role="cell" className={`num text-right ${compact ? 'text-lg font-bold' : ''}`}>
+                  {c.laps}
+                </span>
+                {!compact && (
+                  <>
+                    <span role="cell" className="num text-right font-bold" data-testid="last-lap">
+                      {f.lap(c.last_lap_ms)}
+                    </span>
+                    <span
+                      role="cell"
+                      data-testid="best-lap"
+                      data-best={isBest ? 'true' : 'false'}
+                      data-record={isRecord ? 'true' : 'false'}
+                      className={`num text-right text-[0.9em] ${isRecord ? 'font-bold text-gold' : isBest ? 'font-bold text-purple' : ''}`}
+                    >
+                      {f.lap(c.best_lap_ms)}
+                    </span>
+                  </>
+                )}
+                {pips ? (
+                  <SectorPips car={c} overall={bestSectors} />
+                ) : (
+                  Array.from({ length: sectors }, (_, i) => (
+                    <SectorCell key={i} index={i} car={c} overall={bestSectors[i] ?? null} />
+                  ))
+                )}
+                <span role="cell" className={`whitespace-nowrap text-right ${c.position === 1 || c.gap_to_leader_laps > 0 ? '' : 'num'} ${compact ? 'text-sm' : 'text-[0.9em]'}`} data-testid="gap">
+                  {gap}
+                </span>
+                {showFuel && <span role="cell">{c.fuel !== null ? <FuelBar fuel={c.fuel} /> : null}</span>}
+                {report}
+              </div>
+            )
+          })}
+        </div>
       </div>
+      {absent.length > 0 && (
+        <p className="truncate px-3 pt-1.5 text-sm text-dim" data-testid="absent-cars">
+          {t('rc.board.off_track', { names: absent.map((c) => c.driver_name || c.name).join(', ') })}
+        </p>
+      )}
     </div>
   )
 }

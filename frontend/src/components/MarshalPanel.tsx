@@ -7,7 +7,8 @@ import { useStore } from '../lib/store'
 
 /**
  * Marshal call: an overlay that appears while any car has an open incident (so it never
- * takes room from the 16:9 grid). One row per car with the place, the time off and a big
+ * takes room from the 16:9 grid); on phones and tablets it stays at the bottom of the screen
+ * while the page scrolls. One row per car with the place, the time off and a big
  * "Back on track" button.
  */
 export function MarshalPanel() {
@@ -28,7 +29,7 @@ export function MarshalPanel() {
     <section
       aria-label={t('incident.marshal_title')}
       data-testid="marshal-panel"
-      className="absolute bottom-3 left-3 z-30 flex max-h-[60%] w-[26rem] max-w-[calc(100%-1.5rem)] flex-col gap-2 overflow-auto rounded-lg border-2 border-gold bg-panel p-3 shadow-2xl shadow-black/60"
+      className="fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 z-30 flex max-h-[45vh] w-[26rem] max-w-[calc(100%-1.5rem)] flex-col min-[1200px]:absolute min-[1200px]:bottom-3 min-[1200px]:max-h-[60%] gap-2 overflow-auto rounded-lg border-2 border-gold bg-panel p-3 shadow-2xl shadow-black/60"
     >
       <h2 className="flex items-center gap-2 text-sm font-black uppercase tracking-widest text-gold">
         <span aria-hidden className="inline-block h-3 w-3 rotate-45 bg-gold" />

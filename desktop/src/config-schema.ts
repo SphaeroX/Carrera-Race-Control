@@ -8,8 +8,10 @@
  * and the check script. Validation here mirrors the pydantic rules of backend/app/config.py.
  */
 
-export type Lang = 'en' | 'it'
-type Text = { en: string; it: string }
+import type { Lang } from './shared'
+
+export type { Lang }
+type Text = Record<Lang, string>
 
 export type GroupId = 'keys' | 'voice' | 'track' | 'simulator' | 'commentary' | 'network' | 'advanced'
 
@@ -41,43 +43,43 @@ export interface FieldSpec {
 }
 
 export const GROUPS: ReadonlyArray<{ id: GroupId; title: Text }> = [
-  { id: 'keys', title: { en: 'API keys', it: 'Chiavi API' } },
-  { id: 'voice', title: { en: 'Voice and models', it: 'Voce e modelli' } },
-  { id: 'track', title: { en: 'Track', it: 'Pista' } },
-  { id: 'simulator', title: { en: 'Simulator', it: 'Simulatore' } },
-  { id: 'commentary', title: { en: 'Commentary', it: 'Commento' } },
-  { id: 'network', title: { en: 'Network', it: 'Rete' } },
-  { id: 'advanced', title: { en: 'Advanced', it: 'Avanzate' } },
+  { id: 'keys', title: { en: 'API keys', it: 'Chiavi API', de: 'API-Schlüssel' } },
+  { id: 'voice', title: { en: 'Voice and models', it: 'Voce e modelli', de: 'Stimme und Modelle' } },
+  { id: 'track', title: { en: 'Track', it: 'Pista', de: 'Bahn' } },
+  { id: 'simulator', title: { en: 'Simulator', it: 'Simulatore', de: 'Simulator' } },
+  { id: 'commentary', title: { en: 'Commentary', it: 'Commento', de: 'Kommentar' } },
+  { id: 'network', title: { en: 'Network', it: 'Rete', de: 'Netzwerk' } },
+  { id: 'advanced', title: { en: 'Advanced', it: 'Avanzate', de: 'Erweitert' } },
 ]
 
-const t = (en: string, it: string): Text => ({ en, it })
+const t = (en: string, it: string, de: string): Text => ({ en, it, de })
 
 export const FIELDS = [
   // --- API keys
-  { env: 'ELEVENLABS_API_KEY', group: 'keys', type: 'secret', default: '', label: t('ElevenLabs API key', 'Chiave API ElevenLabs'), help: t('Spoken commentary. Without it the commentary is text only.', 'Commento parlato. Senza chiave il commento è solo testo.') },
-  { env: 'ANTHROPIC_API_KEY', group: 'keys', type: 'secret', default: '', label: t('Anthropic API key', 'Chiave API Anthropic'), help: t('AI-written commentary lines and track photo recognition.', 'Frasi di commento scritte dall’IA e riconoscimento della pista da foto.') },
-  { env: 'OPENAI_API_KEY', group: 'keys', type: 'secret', default: '', label: t('OpenAI API key', 'Chiave API OpenAI'), help: t('OpenAI provider.', 'Provider OpenAI.') },
+  { env: 'ELEVENLABS_API_KEY', group: 'keys', type: 'secret', default: '', label: t('ElevenLabs API key', 'Chiave API ElevenLabs', 'ElevenLabs-API-Schlüssel'), help: t('Spoken commentary. Without it the commentary is text only.', 'Commento parlato. Senza chiave il commento è solo testo.', 'Gesprochener Kommentar. Ohne Schlüssel gibt es ihn nur als Text.') },
+  { env: 'ANTHROPIC_API_KEY', group: 'keys', type: 'secret', default: '', label: t('Anthropic API key', 'Chiave API Anthropic', 'Anthropic-API-Schlüssel'), help: t('AI-written commentary lines and track photo recognition.', 'Frasi di commento scritte dall’IA e riconoscimento della pista da foto.', 'Kommentar aus der KI und Erkennung der Bahn auf einem Foto.') },
+  { env: 'OPENAI_API_KEY', group: 'keys', type: 'secret', default: '', label: t('OpenAI API key', 'Chiave API OpenAI', 'OpenAI-API-Schlüssel'), help: t('OpenAI provider.', 'Provider OpenAI.', 'Für OpenAI als KI-Anbieter.') },
   // --- Voice and models
-  { env: 'ELEVENLABS_VOICE_ID', group: 'voice', type: 'text', default: '', label: t('ElevenLabs voice id', 'ID voce ElevenLabs'), help: t('Default voice (can be changed in the app settings).', 'Voce predefinita (modificabile nelle impostazioni dell’app).') },
-  { env: 'ELEVENLABS_MODEL_ID', group: 'voice', type: 'text', default: 'eleven_flash_v2_5', label: t('ElevenLabs model', 'Modello ElevenLabs'), help: t('Text to speech model; the default has the lowest latency.', 'Modello di sintesi vocale; quello predefinito ha la latenza minore.') },
-  { env: 'ANTHROPIC_MODEL', group: 'voice', type: 'text', default: 'claude-haiku-5-5', label: t('Anthropic model', 'Modello Anthropic'), help: t('Model that writes the commentary lines.', 'Modello che scrive le frasi di commento.') },
-  { env: 'ANTHROPIC_VISION_MODEL', group: 'voice', type: 'text', default: 'claude-opus-5-5', label: t('Anthropic vision model', 'Modello Anthropic per le immagini'), help: t('Turns a photo of the track into a map.', 'Trasforma la foto della pista in una mappa.') },
-  { env: 'OPENAI_MODEL', group: 'voice', type: 'text', default: 'gpt-5.4-mini', label: t('OpenAI model', 'Modello OpenAI'), help: t('Model that writes the commentary lines (OpenAI provider).', 'Modello che scrive le frasi di commento (provider OpenAI).') },
-  { env: 'OPENAI_VISION_MODEL', group: 'voice', type: 'text', default: 'gpt-5.4', label: t('OpenAI vision model', 'Modello OpenAI per le immagini'), help: t('Turns a photo of the track into a map (OpenAI provider).', 'Trasforma la foto della pista in una mappa (provider OpenAI).') },
-  { env: 'OPENAI_VISION_REASONING', group: 'voice', type: 'enum', enumValues: ['none', 'minimal', 'low', 'medium', 'high'], default: 'low', label: t('OpenAI vision reasoning effort', 'Impegno di ragionamento OpenAI (immagini)'), help: t('Reasoning effort of the photo-to-map call.', 'Impegno di ragionamento della chiamata foto-mappa.') },
+  { env: 'ELEVENLABS_VOICE_ID', group: 'voice', type: 'text', default: '', label: t('ElevenLabs voice id', 'ID voce ElevenLabs', 'ElevenLabs-Stimmen-ID'), help: t('Default voice (can be changed in the app settings).', 'Voce predefinita (modificabile nelle impostazioni dell’app).', 'Standardstimme (in den Einstellungen der App änderbar).') },
+  { env: 'ELEVENLABS_MODEL_ID', group: 'voice', type: 'text', default: 'eleven_flash_v2_5', label: t('ElevenLabs model', 'Modello ElevenLabs', 'ElevenLabs-Modell'), help: t('Text to speech model; the default has the lowest latency.', 'Modello di sintesi vocale; quello predefinito ha la latenza minore.', 'Modell für die Sprachausgabe; der Standard antwortet am schnellsten.') },
+  { env: 'ANTHROPIC_MODEL', group: 'voice', type: 'text', default: 'claude-haiku-5-5', label: t('Anthropic model', 'Modello Anthropic', 'Anthropic-Modell'), help: t('Model that writes the commentary lines.', 'Modello che scrive le frasi di commento.', 'Modell, das den Kommentar schreibt.') },
+  { env: 'ANTHROPIC_VISION_MODEL', group: 'voice', type: 'text', default: 'claude-opus-5-5', label: t('Anthropic vision model', 'Modello Anthropic per le immagini', 'Anthropic-Bildmodell'), help: t('Turns a photo of the track into a map.', 'Trasforma la foto della pista in una mappa.', 'Macht aus einem Foto der Bahn eine Streckenkarte.') },
+  { env: 'OPENAI_MODEL', group: 'voice', type: 'text', default: 'gpt-5.4-mini', label: t('OpenAI model', 'Modello OpenAI', 'OpenAI-Modell'), help: t('Model that writes the commentary lines (OpenAI provider).', 'Modello che scrive le frasi di commento (provider OpenAI).', 'Modell, das den Kommentar schreibt (mit OpenAI).') },
+  { env: 'OPENAI_VISION_MODEL', group: 'voice', type: 'text', default: 'gpt-5.4', label: t('OpenAI vision model', 'Modello OpenAI per le immagini', 'OpenAI-Bildmodell'), help: t('Turns a photo of the track into a map (OpenAI provider).', 'Trasforma la foto della pista in una mappa (provider OpenAI).', 'Macht aus einem Foto der Bahn eine Streckenkarte (mit OpenAI).') },
+  { env: 'OPENAI_VISION_REASONING', group: 'voice', type: 'enum', enumValues: ['none', 'minimal', 'low', 'medium', 'high'], default: 'low', label: t('OpenAI vision reasoning effort', 'Impegno di ragionamento OpenAI (immagini)', 'OpenAI-Denkaufwand (Bilder)'), help: t('Reasoning effort of the photo-to-map call.', 'Impegno di ragionamento della chiamata foto-mappa.', 'Wie gründlich das Modell über das Foto der Bahn nachdenkt.') },
   // --- Track
-  { env: 'TRACK_MODE', group: 'track', type: 'enum', enumValues: ['simulator', 'ble', 'serial'], default: 'simulator', label: t('Connection mode', 'Modalità di connessione'), help: t('Leave empty to keep the mode last used in the app. Only the simulator connects automatically.', 'Lascia vuoto per mantenere l’ultima modalità usata. Solo il simulatore si connette da solo.') },
-  { env: 'TRACK_ADDRESS', group: 'track', type: 'text', default: '', label: t('Track address', 'Indirizzo della pista'), help: t('BLE address (AA:BB:CC:DD:EE:FF) or serial port (COM3).', 'Indirizzo BLE (AA:BB:CC:DD:EE:FF) o porta seriale (COM3).') },
+  { env: 'TRACK_MODE', group: 'track', type: 'enum', enumValues: ['simulator', 'ble', 'serial'], default: 'simulator', label: t('Connection mode', 'Modalità di connessione', 'Verbindungsart'), help: t('Leave empty to keep the mode last used in the app.', 'Lascia vuoto per mantenere l’ultima modalità usata.', 'Leer lassen, um die zuletzt genutzte Verbindungsart zu behalten.') },
+  { env: 'TRACK_ADDRESS', group: 'track', type: 'text', default: '', label: t('Track address', 'Indirizzo della pista', 'Adresse der Bahn'), help: t('BLE address (AA:BB:CC:DD:EE:FF) or serial port (COM3).', 'Indirizzo BLE (AA:BB:CC:DD:EE:FF) o porta seriale (COM3).', 'BLE-Adresse (AA:BB:CC:DD:EE:FF) oder serieller Anschluss (COM3).') },
   // --- Simulator
-  { env: 'SIM_CARS', group: 'simulator', type: 'int', min: 1, max: 6, default: '4', label: t('Simulated cars', 'Auto simulate'), help: t('From 1 to 6.', 'Da 1 a 6.') },
-  { env: 'SIM_TIME_SCALE', group: 'simulator', type: 'float', min: 0, exclusiveMin: true, default: '1.0', label: t('Simulator speed', 'Velocità del simulatore'), help: t('1.0 is real time; 20 makes a 3 lap race last a few seconds.', '1.0 è tempo reale; 20 fa durare pochi secondi una gara di 3 giri.') },
-  { env: 'SIM_CHECK_LANES', group: 'simulator', type: 'list', itemKind: 'fraction', maxItems: 2, default: '', label: t('Simulated Check Lanes', 'Check Lane simulate'), help: t('Up to two lap fractions between 0 and 1, comma separated, for example 0.33,0.66. Empty means none.', 'Fino a due frazioni di giro tra 0 e 1, separate da virgola, per esempio 0.33,0.66. Vuoto significa nessuna.') },
-  { env: 'REPLAY_FILE', group: 'simulator', type: 'path', mustExist: true, default: '', label: t('Replay file', 'File da riprodurre'), help: t('Replay a recorded JSONL session instead of the simulator.', 'Riproduce una sessione JSONL registrata al posto del simulatore.') },
+  { env: 'SIM_CARS', group: 'simulator', type: 'int', min: 1, max: 6, default: '4', label: t('Simulated cars', 'Auto simulate', 'Simulierte Autos'), help: t('From 1 to 6.', 'Da 1 a 6.', 'Von 1 bis 6.') },
+  { env: 'SIM_TIME_SCALE', group: 'simulator', type: 'float', min: 0, exclusiveMin: true, default: '1.0', label: t('Simulator speed', 'Velocità del simulatore', 'Simulatortempo'), help: t('1.0 is real time; 20 makes a 3 lap race last a few seconds.', '1.0 è tempo reale; 20 fa durare pochi secondi una gara di 3 giri.', '1.0 ist Echtzeit; mit 20 dauert ein Rennen über 3 Runden nur ein paar Sekunden.') },
+  { env: 'SIM_CHECK_LANES', group: 'simulator', type: 'list', itemKind: 'fraction', maxItems: 2, default: '', label: t('Simulated Check Lanes', 'Check Lane simulate', 'Simulierte Check Lanes'), help: t('Up to two lap fractions between 0 and 1, comma separated, for example 0.33,0.66. Empty means none.', 'Fino a due frazioni di giro tra 0 e 1, separate da virgola, per esempio 0.33,0.66. Vuoto significa nessuna.', 'Bis zu zwei Rundenanteile zwischen 0 und 1, durch Komma getrennt, zum Beispiel 0.33,0.66. Leer heißt keine.') },
+  { env: 'REPLAY_FILE', group: 'simulator', type: 'path', mustExist: true, default: '', label: t('Replay file', 'File da riprodurre', 'Aufzeichnung'), help: t('Replay a recorded JSONL session instead of the simulator.', 'Riproduce una sessione JSONL registrata al posto del simulatore.', 'Spielt eine aufgezeichnete JSONL-Session statt des Simulators ab.') },
   // --- Commentary
-  { env: 'COMMENTARY_LANG', group: 'commentary', type: 'enum', enumValues: ['it', 'en'], default: 'it', label: t('Default commentary language', 'Lingua predefinita del commento'), help: t('Only used the first time; afterwards change it in the app settings.', 'Usata solo la prima volta; poi si cambia nelle impostazioni dell’app.') },
+  { env: 'COMMENTARY_LANG', group: 'commentary', type: 'enum', enumValues: ['it', 'en', 'de'], default: 'auto', label: t('Default commentary language', 'Lingua predefinita del commento', 'Standardsprache des Kommentars'), help: t('Only used the first time; auto follows the app language. Afterwards change it in the app settings.', 'Usata solo la prima volta; auto segue la lingua dell’app. Poi si cambia nelle impostazioni dell’app.', 'Gilt nur beim ersten Start; auto folgt der Sprache der App. Danach änderst du sie in den Einstellungen der App.') },
   // --- Network
-  { env: 'ALLOWED_HOSTS', group: 'network', type: 'list', itemKind: 'host', default: '127.0.0.1,localhost', label: t('Allowed host names', 'Nomi host consentiti'), help: t('Comma separated. 127.0.0.1 and localhost are always allowed by the desktop app.', 'Separati da virgola. 127.0.0.1 e localhost sono sempre consentiti dall’app desktop.') },
-  { env: 'CORS_ORIGINS', group: 'network', type: 'list', itemKind: 'origin', default: 'http://localhost:5173,http://127.0.0.1:5173', label: t('Allowed origins (CORS)', 'Origini consentite (CORS)'), help: t('Comma separated. The app’s own address is always allowed.', 'Separate da virgola. L’indirizzo dell’app è sempre consentito.') },
+  { env: 'ALLOWED_HOSTS', group: 'network', type: 'list', itemKind: 'host', default: '127.0.0.1,localhost', label: t('Allowed host names', 'Nomi host consentiti', 'Erlaubte Hostnamen'), help: t('Comma separated. 127.0.0.1 and localhost are always allowed by the desktop app.', 'Separati da virgola. 127.0.0.1 e localhost sono sempre consentiti dall’app desktop.', 'Durch Komma getrennt. 127.0.0.1 und localhost sind in der Desktop-App immer erlaubt.') },
+  { env: 'CORS_ORIGINS', group: 'network', type: 'list', itemKind: 'origin', default: 'http://localhost:5173,http://127.0.0.1:5173', label: t('Allowed origins (CORS)', 'Origini consentite (CORS)', 'Erlaubte Ursprünge (CORS)'), help: t('Comma separated. The app’s own address is always allowed.', 'Separate da virgola. L’indirizzo dell’app è sempre consentito.', 'Durch Komma getrennt. Die eigene Adresse der App ist immer erlaubt.') },
 ] as const satisfies readonly FieldSpec[]
 
 /** Variables the app manages itself: shown read-only, never stored, never imported. */
@@ -105,15 +107,15 @@ export interface ValidationError {
 }
 
 const MESSAGES: Record<ValidationError['code'], Text> = {
-  bad_chars: t('Contains characters that are not allowed.', 'Contiene caratteri non consentiti.'),
-  too_long: t('Too long.', 'Troppo lungo.'),
-  not_int: t('Must be a whole number.', 'Deve essere un numero intero.'),
-  not_number: t('Must be a number.', 'Deve essere un numero.'),
-  range: t('Out of range', 'Fuori intervallo'),
-  enum: t('Must be one of', 'Deve essere uno tra'),
-  item: t('Invalid entry', 'Voce non valida'),
-  count: t('Too many entries', 'Troppe voci'),
-  missing_file: t('File not found.', 'File non trovato.'),
+  bad_chars: t('Contains characters that are not allowed.', 'Contiene caratteri non consentiti.', 'Enthält Zeichen, die nicht erlaubt sind.'),
+  too_long: t('Too long.', 'Troppo lungo.', 'Zu lang.'),
+  not_int: t('Must be a whole number.', 'Deve essere un numero intero.', 'Muss eine ganze Zahl sein.'),
+  not_number: t('Must be a number.', 'Deve essere un numero.', 'Muss eine Zahl sein.'),
+  range: t('Out of range', 'Fuori intervallo', 'Außerhalb des Bereichs'),
+  enum: t('Must be one of', 'Deve essere uno tra', 'Erlaubt sind'),
+  item: t('Invalid entry', 'Voce non valida', 'Ungültiger Eintrag'),
+  count: t('Too many entries', 'Troppe voci', 'Zu viele Einträge, höchstens'),
+  missing_file: t('File not found.', 'File non trovato.', 'Datei nicht gefunden.'),
 }
 
 export function errorMessage(e: ValidationError, lang: Lang): string {

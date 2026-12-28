@@ -99,22 +99,26 @@ describe('Garage page', () => {
     expect(screen.getByTestId('garage-apply-error')).toHaveTextContent('A race is in progress')
   })
 
-  it('shows the assigned driver profile note', async () => {
+  it('mentions the handicap profile only for a driver who has one', async () => {
     ctl = statuses([{ driver_id: 'd1' }])
     useStore.setState({
       drivers: [{ id: 'd1', name: 'Anna Rossi', nickname: 'Anna', bio: '', has_photo: false, controller: null, created_at: '' }],
     })
     await renderPage()
+    expect(screen.getByTestId('garage-driver')).toHaveTextContent('Driver: Anna')
+    act(() => useStore.setState((s) => ({ drivers: [{ ...s.drivers[0], controller: { speed: 6, brake: null, fuel: null } }] })))
     expect(screen.getByTestId('garage-driver')).toHaveTextContent("Includes Anna's handicap profile")
   })
 
-  it('opens the pairing wizard and the settings editor from a card', async () => {
+  it('opens the pairing wizard and the car editor from a card', async () => {
     await renderPage()
     fireEvent.click(within(screen.getAllByTestId('garage-card')[1]).getByTestId('garage-pair'))
     expect(screen.getByRole('dialog', { name: 'Pair a car' })).toBeInTheDocument()
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
     fireEvent.click(within(screen.getAllByTestId('garage-card')[0]).getByTestId('garage-edit'))
-    expect(screen.getByRole('dialog', { name: 'Controller settings: Fulmine' })).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Edit car 1' })).toBeInTheDocument()
+    expect((screen.getByTestId('car-name') as HTMLInputElement).value).toBe('Fulmine')
+    expect(screen.getByTestId('car-ctl-0')).toBeInTheDocument()
   })
 })

@@ -42,9 +42,12 @@ export function describeEvent(
     case 'low_fuel':
       return t('event.low_fuel', { name: name(e.address), fuel: e.fuel })
     case 'race_finished':
+      if (e.aborted) return t('rc.result.stopped')
       return e.winner === null
         ? t('event.race_finished_no_winner')
         : t('event.race_finished', { name: name(e.winner) })
+    case 'finishing_started':
+      return t('rc.finish_lap')
     case 'track_record':
       return t('event.track_record', { name: name(e.address), layout: e.layout, time: lap(e.lap_ms) })
     case 'idle':
@@ -86,11 +89,11 @@ export function EventLog({ fill = false }: { fill?: boolean }) {
       className={`rounded-lg border border-line bg-panel ${fill ? 'flex h-full min-h-0 flex-col p-3' : 'p-4'}`}
       aria-label={t('events.title')}
     >
-      <h2 className="mb-2 shrink-0 text-sm font-bold uppercase tracking-widest text-dim">{t('events.title')}</h2>
+      <h2 className="mb-1 shrink-0 font-bold text-dim">{t('events.title')}</h2>
       {recent.length === 0 ? (
         <p className="text-dim">{t('events.empty')}</p>
       ) : (
-        <ul className={`flex flex-col gap-1 text-sm ${fill ? 'min-h-0 flex-1 overflow-y-auto' : ''}`}>
+        <ul className={`flex flex-col gap-0.5 text-sm text-dim ${fill ? 'min-h-0 flex-1 overflow-y-auto' : ''}`}>
           {recent.map((e, i) => (
             <li key={`${e.at}-${i}`} data-testid="event-line">
               {describeEvent(e, cars, t, f.lap)}

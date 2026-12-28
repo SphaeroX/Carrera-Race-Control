@@ -64,6 +64,25 @@ export function filterDrivers(drivers: Driver[], query: string, recent: string[]
     .sort((a, b) => rank(a.id) - rank(b.id) || a.name.localeCompare(b.name))
 }
 
+/** Where each driver sits: driver id -> controller address. */
+export function seatsByDriver(assignments: Record<string, string>): Map<string, number> {
+  return new Map(Object.entries(assignments).map(([address, id]) => [id, Number(address)]))
+}
+
+/**
+ * The assignment change that puts `driverId` (null = nobody) on `address`. A driver who sits in
+ * another car leaves it; whoever had this car takes that seat (swap).
+ */
+export function seatChange(
+  assignments: Record<string, string>,
+  address: number,
+  driverId: string | null,
+): Record<string, string | null> {
+  const key = String(address)
+  const from = driverId === null ? undefined : Object.keys(assignments).find((a) => a !== key && assignments[a] === driverId)
+  return { ...(from !== undefined ? { [from]: assignments[key] ?? null } : {}), [key]: driverId }
+}
+
 const RECENT_KEY = 'carrera.recentDrivers'
 const MAX_RECENT = 12
 

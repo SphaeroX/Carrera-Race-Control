@@ -1,7 +1,7 @@
-import type { Messages } from './index'
+import type { en } from './en'
 
 // Italian UI dictionary. Typed against the English key set: a missing key is a type error.
-export const it: Messages = {
+export const it: Record<keyof typeof en, string> = {
   // ---- drivers and assignment (event mode, roster screen): add keys only here
   'nav.drivers': 'Piloti',
   'drivers.limits': 'Pilota non salvato: il nome può avere al massimo {name} caratteri, il soprannome {nickname} e la bio {bio}.',
@@ -341,6 +341,7 @@ export const it: Messages = {
 
   'language.en': 'English',
   'language.it': 'Italiano',
+  'language.de': 'Deutsch',
 
   'verbosity.low': 'Bassa',
   'verbosity.normal': 'Normale',
@@ -500,7 +501,6 @@ export const it: Messages = {
   'ev.toast.false_start_penalty': 'Partenza anticipata di {name}: penalità di {seconds} s',
   'ev.toast.false_start_restart': 'Partenza anticipata di {name}: si ripete la sequenza',
   'ev.toast.unknown_car': "un'auto sconosciuta",
-  'ev.tv_session': '{name} · Sessione {n}/{total}',
   'ev.io_title': 'Esporta e importa',
   'ev.io_hint': 'Sposta la tua configurazione tra computer o conserva un backup. Le chiavi API e le foto dei piloti non sono mai incluse.',
   'ev.export_sections': 'Sezioni da esportare',

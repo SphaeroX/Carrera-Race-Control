@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatClock, formatGap, formatLapTime } from './format'
+import { formatClock, formatDateTime, formatGap, formatInt, formatLapTime } from './format'
 
 describe('formatLapTime', () => {
   it('formats under a minute as s.mmm', () => {
@@ -15,6 +15,12 @@ describe('formatLapTime', () => {
   it('uses a decimal comma in Italian', () => {
     expect(formatLapTime(7342, 'it')).toBe('7,342')
     expect(formatLapTime(72340, 'it')).toBe('1:12,340')
+  })
+  it('uses a decimal comma in German', () => {
+    expect(formatLapTime(7342, 'de')).toBe('7,342')
+    expect(formatGap(1234, 'de')).toBe('+1,234')
+    expect(formatInt(12345, 'de')).toBe('12.345')
+    expect(formatDateTime('2026-03-05T14:30:00', 'de')).toContain('05.03.2026')
   })
   it('handles null', () => {
     expect(formatLapTime(null)).toBe('–')
