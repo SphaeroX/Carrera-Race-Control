@@ -275,6 +275,17 @@ class RaceState(BaseModel):
     best_sectors: list[int | None] = Field(default_factory=list)  # overall best per sector
     session: SessionInfo | None = None  # set while an event program is running
     pairing: PairingState | None = None  # wave 2: the pairing wizard, while not idle
+    # The run to the flag: time is up / the leader has finished, the others complete their lap.
+    finishing: bool = False
+    finishing_ends_ms: int | None = None  # race clock when the race is closed without stragglers
+    # Why the race is PAUSED (None otherwise): pace car, link to the CU lost by a disconnect,
+    # or START pressed on the CU during the race.
+    pause_reason: Literal["pace_car", "link", "cu_halt"] | None = None
+    pace_car_out: bool = False  # what the app believes about the CU's pace car (a toggle)
+    aborted: bool = False  # FINISHED by Stop before the regular end (LAPS / TIMED only)
+    # STARTING, but the CU aborted the lights after a false start: START may be pressed again.
+    start_aborted: bool = False
+    jumped_address: int | None = None  # who jumped, when it could be inferred
 
 
 # --------------------------------------------------------------------------- events
@@ -340,6 +351,15 @@ class RaceFinished(_EventBase):
     type: Literal["race_finished"] = "race_finished"
     winner: int | None = None
     order: list[int] = Field(default_factory=list)  # addresses by final position
+    aborted: bool = False  # stopped before the regular end
+
+
+class FinishingStarted(_EventBase):
+    """Time is up / the leader took the flag: everybody else completes the lap they are on."""
+
+    type: Literal["finishing_started"] = "finishing_started"
+    mode: RaceMode
+    leader: int | None = None
 
 
 class Idle(_EventBase):
@@ -445,6 +465,7 @@ RaceEvent = Annotated[
     | PitExit
     | LowFuel
     | RaceFinished
+    | FinishingStarted
     | Idle
     | TrackRecord
     | SectorCompleted
@@ -487,7 +508,7 @@ class Verbosity(StrEnum):
     HIGH = "high"
 
 
-Language = Literal["en", "it"]
+Language = Literal["en", "it", "de"]
 
 
 class CommentarySettings(BaseModel):
@@ -506,6 +527,7 @@ class CommentarySettings(BaseModel):
 class TrackSettings(BaseModel):
     mode: Literal["simulator", "ble", "serial"] = "simulator"
     address: str | None = None  # BLE address or serial port
+    auto_connect: bool = False  # connect to the saved BLE / serial track at launch
     # Name of the current track layout; all-time lap records are kept per layout.
     layout: str = Field(default="default", min_length=1, max_length=40)
 

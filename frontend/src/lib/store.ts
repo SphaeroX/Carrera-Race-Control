@@ -55,6 +55,13 @@ export const emptyRace: RaceState = {
   best_sectors: [],
   session: null,
   pairing: null,
+  finishing: false,
+  finishing_ends_ms: null,
+  pause_reason: null,
+  pace_car_out: false,
+  aborted: false,
+  start_aborted: false,
+  jumped_address: null,
 }
 
 export const emptyConnection: ConnectionInfo = {

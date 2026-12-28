@@ -1,23 +1,22 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { render, screen } from '@testing-library/react'
-import { detectLanguage, translate } from './index'
-import { en } from './en'
-import { it as itDict } from './it'
+import { detectLanguage, dictionaries, en, translate } from './index'
 import { StartLights } from '../components/StartLights'
 import { RaceClock } from '../components/RaceClock'
 import { useStore } from '../lib/store'
 import { raceState } from '../test/fixtures'
 
-describe('dictionaries', () => {
-  it('en and it have identical key sets', () => {
-    expect(Object.keys(itDict).sort()).toEqual(Object.keys(en).sort())
+describe.each(['it', 'de'] as const)('dictionary %s', (lang) => {
+  const dict = dictionaries[lang]
+  it('has the same keys as en', () => {
+    expect(Object.keys(dict).sort()).toEqual(Object.keys(en).sort())
   })
 
   it('has no empty values and matching {placeholders}', () => {
     const ph = (s: string) => (s.match(/\{\w+\}/g) ?? []).sort().join(',')
     for (const k of Object.keys(en) as (keyof typeof en)[]) {
-      expect(itDict[k], k).not.toBe('')
-      expect(ph(itDict[k]), k).toBe(ph(en[k]))
+      expect(dict[k], k).not.toBe('')
+      expect(ph(dict[k]), k).toBe(ph(en[k]))
     }
   })
 })

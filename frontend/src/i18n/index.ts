@@ -1,6 +1,15 @@
-import { en } from './en'
-import { it } from './it'
+import { de as deBase } from './de'
+import { en as enBase } from './en'
+import { it as itBase } from './it'
+import { pagesTexts } from './parts/pages'
+import { raceTexts } from './parts/race'
+import { tvTexts } from './parts/tv'
 import type { Language } from '../lib/types'
+
+// The base dictionaries plus one file per area (parts/), each holding all its languages.
+export const en = { ...enBase, ...raceTexts.en, ...tvTexts.en, ...pagesTexts.en }
+const it: Messages = { ...itBase, ...raceTexts.it, ...tvTexts.it, ...pagesTexts.it }
+const de: Messages = { ...deBase, ...raceTexts.de, ...tvTexts.de, ...pagesTexts.de }
 
 /** Message dictionary shape: every key of `en` maps to a string. `it` must match it. */
 export type Messages = { [K in keyof typeof en]: string }
@@ -11,7 +20,7 @@ export type TKey = Exclude<keyof Messages, `${string}_one` | `${string}_other`> 
 
 export type Params = Record<string, string | number>
 
-export const dictionaries: Record<Language, Messages> = { en, it }
+export const dictionaries: Record<Language, Messages> = { en, it, de }
 
 export function detectLanguage(nav: string | undefined = globalThis.navigator?.language): Language {
   return nav && nav.toLowerCase().startsWith('it') ? 'it' : 'en'

@@ -609,3 +609,34 @@ and 1366×768 stay as they are (no scrolling). Added: ultrawide (21:9) and 4K (b
 more columns), tablet landscape and portrait (touch-sized controls, collapsible panels),
 and phones as a **pit wall** (race controls, leaderboard and latest commentary; map on
 tap).
+
+## Race flow (rework)
+
+- **Pause.** `PAUSED` has a `pause_reason`: `pace_car`, `link` (the user disconnected during the
+  race) or `cu_halt` (START pressed on the CU while racing: an observed 0 → 1..6 transition;
+  still to be verified on the real CU). `race_time_ms` keeps running, because lap times, chart
+  and map live on that clock, but the time of a timed race (`remaining_ms`) and the finish
+  grace stand still. Laps that overlap a pause count, with `valid: false`.
+- **Finishing.** `finishing` is true from the end of the time / the leader's last lap until the
+  race closes; `finishing_started` is emitted once. `finishing_ends_ms` is the deadline.
+- **Stop.** Stop before the regular end of a LAPS / TIMED race sets `aborted` (state and
+  `race_finished`): no winner without a completed lap, no missed pit stop penalties. Stop while
+  finishing is a regular end. Stop / reset during the countdown go back to `idle` and leave no
+  race behind; the rest of that light sequence is ignored.
+- **Ranking.** Practice, free run and qualifying rank by best lap (no `position_change`).
+  Races: a running order; cars are compared at the last lap both completed, so a gap is a time
+  unless a car is really a lap down. In the final order of a race, a car's time penalties are
+  converted into laps at its average lap time, so a penalty also costs places to lapped cars.
+- **False start.** Outside a program the rule is `warn`. `start_aborted` / `jumped_address` are
+  set until the next countdown light or start; `POST /api/race/start` restarts from there.
+- **Drivers.** The names of a finished race stay as they were at the flag until the next start
+  or reset. A driver sits in one car only.
+- **History.** A race without any lap is not kept. `RaceSummary` has `outcome`
+  (`finished` / `stopped`), `track_mode` and `layout`; `DELETE /api/races/{id}` removes a race
+  with its laps (409 `busy` for the race in progress) and returns `{"races": RaceSummary[]}`.
+- **Pace car.** `pace_car_out` follows the toggles sent by the app; it is recalled on stop,
+  reset, finish and before a start. `POST /api/race/pace-car/swap` flips only the app's idea of
+  it (somebody pressed the button on the CU) and sends nothing.
+- **Settings.** `ui_language` and `commentary.language` also accept `de`. `track.auto_connect`
+  connects to the saved track at launch. `GET /api/settings` adds `first_run` (nothing was ever
+  saved by the UI) and `commentary_language_fixed` (`COMMENTARY_LANG` is set).
