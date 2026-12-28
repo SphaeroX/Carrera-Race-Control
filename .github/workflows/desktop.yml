@@ -196,6 +196,12 @@ jobs:
           exes=(dist/*.exe)
           if [ ${#exes[@]} -eq 0 ]; then echo "no Windows installer built: not releasing"; exit 1; fi
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --verify-tag
+            notes=(--generate-notes)
+            # docs/releases/<tag>.md, when there is one, is the text of the release
+            if gh api -H 'Accept: application/vnd.github.raw' \
+              "repos/$GITHUB_REPOSITORY/contents/docs/releases/$TAG.md?ref=$TAG" > notes.md; then
+              notes=(--notes-file notes.md)
+            fi
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" "${notes[@]}" --verify-tag
           fi
           gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
