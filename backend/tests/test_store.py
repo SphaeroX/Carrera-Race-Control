@@ -26,6 +26,7 @@ CARS = [
 ]
 
 SUMMARY_KEYS = {
+    "by_best_lap",
     "id",
     "started_at",
     "finished_at",

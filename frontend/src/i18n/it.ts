@@ -501,7 +501,6 @@ export const it: Record<keyof typeof en, string> = {
   'ev.toast.false_start_penalty': 'Partenza anticipata di {name}: penalità di {seconds} s',
   'ev.toast.false_start_restart': 'Partenza anticipata di {name}: si ripete la sequenza',
   'ev.toast.unknown_car': "un'auto sconosciuta",
-  'ev.tv_session': '{name} · Sessione {n}/{total}',
   'ev.io_title': 'Esporta e importa',
   'ev.io_hint': 'Sposta la tua configurazione tra computer o conserva un backup. Le chiavi API e le foto dei piloti non sono mai incluse.',
   'ev.export_sections': 'Sezioni da esportare',

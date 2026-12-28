@@ -69,6 +69,8 @@ export function RaceResult({ className = '' }: { className?: string }) {
     const el = ref.current
     // Phones and tablets scroll: bring the result into view when it appears.
     if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' })
+    // Back to START once the result is gone.
+    return () => void (document.documentElement.scrollTop = 0)
   }, [])
 
   const cars = sortCars(race.cars).filter((c) => c.position !== null)

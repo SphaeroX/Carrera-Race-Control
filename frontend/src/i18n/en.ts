@@ -501,7 +501,6 @@ export const en = {
   'ev.toast.false_start_penalty': 'False start by {name}: +{seconds} s penalty',
   'ev.toast.false_start_restart': 'False start by {name}: restarting the sequence',
   'ev.toast.unknown_car': 'an unknown car',
-  'ev.tv_session': '{name} · Session {n}/{total}',
   'ev.io_title': 'Export and import',
   'ev.io_hint': 'Move your setup between computers or keep a backup. API keys and driver photos are never included.',
   'ev.export_sections': 'Sections to export',

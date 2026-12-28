@@ -286,6 +286,9 @@ class RaceState(BaseModel):
     # STARTING, but the CU aborted the lights after a false start: START may be pressed again.
     start_aborted: bool = False
     jumped_address: int | None = None  # who jumped, when it could be inferred
+    # Ranked by best lap (practice, free run, every event session but a race): nobody wins.
+    by_best_lap: bool = False
+    free_timing: bool = False  # current settings.free_timing
 
 
 # --------------------------------------------------------------------------- events

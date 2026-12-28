@@ -62,6 +62,8 @@ export const emptyRace: RaceState = {
   aborted: false,
   start_aborted: false,
   jumped_address: null,
+  by_best_lap: false,
+  free_timing: false,
 }
 
 export const emptyConnection: ConnectionInfo = {
@@ -196,15 +198,19 @@ function assignDriver(
 /**
  * The race settings another device changed: while idle, the broadcast config is the saved one.
  * Only a new one counts, so an old message never undoes a save this device just made. A race, a
- * free run and an event session have a config of their own.
+ * free run and an event session have a config of their own. Free training on or off travels alike.
  */
 function adoptRaceSettings(s: AppState, m: WsMessage): Partial<AppState> {
   if (m.type !== 'state' || !s.settings) return {}
   const saved = (r: RaceState) => r.phase === 'idle' && !r.free_run && !r.session
   const { config } = m.data
   const same = (c: RaceConfig) => JSON.stringify(c) === JSON.stringify(config)
-  if (!saved(m.data) || (saved(s.race) && same(s.race.config)) || same(s.settings.race)) return {}
-  return { settings: { ...s.settings, race: config } }
+  const next: Partial<NonNullable<AppState['settings']>> = {}
+  const newConfig = saved(m.data) && !(saved(s.race) && same(s.race.config))
+  if (newConfig && !same(s.settings.race)) next.race = config
+  const free = m.data.free_timing
+  if (free !== s.race.free_timing && free !== s.settings.free_timing) next.free_timing = free
+  return Object.keys(next).length > 0 ? { settings: { ...s.settings, ...next } } : {}
 }
 
 let toastSeq = 0

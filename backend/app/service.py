@@ -635,6 +635,7 @@ class RaceController:
         state = self.engine.state
         state.track_record = self.track_record.model_copy() if self.track_record else None
         state.layout = self.settings.track.layout
+        state.free_timing = self.settings.free_timing
         state.session = self._session_info()
         state.pairing = self._pairing.model_copy() if self._pairing is not None else None
         state.pace_car_out = self._pace_out

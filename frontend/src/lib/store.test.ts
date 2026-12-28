@@ -50,7 +50,7 @@ describe('reduceMessage', () => {
     const text = (race: LiveState['race']) =>
       describeEvent(reduceMessage({ ...base(), race }, end).events![0], [car({ address: 2, name: 'Car 3' })], t, String)
     expect(text(raceState({ config }))).toBe('Race finished. Winner: Car 3')
-    expect(text(raceState({ config, session: { kind: 'practice' } as never }))).toBe('Race finished')
+    expect(text(raceState({ config, by_best_lap: true }))).toBe('Race finished')
   })
 
   it('moves a driver between cars on a crossing assignment', () => {
@@ -184,6 +184,12 @@ describe('store via dispatchMessage', () => {
     expect(saved()).toBe(30)
     state(12)
     expect(saved()).toBe(12)
+    const free = () => useStore.getState().settings?.free_timing
+    state(12, { free_timing: true })
+    expect(free()).toBe(true)
+    useStore.setState((s) => ({ settings: { ...s.settings!, free_timing: false } })) // saved here
+    state(12, { free_timing: true })
+    expect(free()).toBe(false)
   })
 
   it('setSettings switches the UI language', () => {

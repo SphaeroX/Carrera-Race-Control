@@ -33,7 +33,7 @@ from app.race.models import (
     utcnow,
 )
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 Outcome = Literal["finished", "stopped"]
 
@@ -133,11 +133,14 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     7: (),
     # 8: how a race ended (old rows: NULL); winners get their driver's name (_backfill_winners).
     8: (),
+    # 9: did the best lap decide (old rows: NULL)?
+    9: (),
 }
 _ADDED_COLUMNS: dict[int, tuple[tuple[str, str, str], ...]] = {
     6: (("races", "layout", "TEXT"), ("races", "track_mode", "TEXT")),
     7: (("laps", "driver_id", "TEXT"), ("laps", "driver_name", "TEXT")),
     8: (("races", "outcome", "TEXT"),),
+    9: (("races", "by_best_lap", "INTEGER"),),
 }
 
 # One row per race with derived lap count and best valid lap. Used by list and detail.
@@ -151,6 +154,7 @@ SELECT
     r.track_mode AS track_mode,
     r.layout AS layout,
     r.winner_name AS winner_name,
+    r.by_best_lap AS by_best_lap,
     (SELECT COUNT(*) FROM laps l WHERE l.race_id = r.id) AS laps,
     (SELECT MIN(l.lap_ms) FROM laps l WHERE l.race_id = r.id AND l.valid = 1) AS best_lap_ms
 FROM races r
@@ -400,11 +404,12 @@ class RaceStore:
                 raise KeyError(f"Unknown race id {race_id}")
             self._conn.execute(
                 "UPDATE races SET finished_at = ?, outcome = ?, winner_name = ?, "
-                "results_json = ? WHERE id = ?",
+                "by_best_lap = ?, results_json = ? WHERE id = ?",
                 (
                     utcnow().isoformat(),
                     outcome,
                     _winner_name(winner, row["cars_json"]),
+                    int(state.by_best_lap),
                     json.dumps(dumped),
                     race_id,
                 ),
@@ -838,6 +843,8 @@ def _summary_from_row(row: sqlite3.Row) -> dict[str, Any]:
         "track_mode": row["track_mode"],
         "layout": row["layout"],
         "winner_name": row["winner_name"],
+        # NULL (before schema 9, still open or closed after a crash): only practice is known.
+        "by_best_lap": bool(row["by_best_lap"]) or row["mode"] == RaceMode.PRACTICE.value,
         "laps": row["laps"],
         "best_lap_ms": row["best_lap_ms"],
     }

@@ -447,7 +447,7 @@ def test_old_results_get_the_name_of_the_driver(tmp_path: Path) -> None:
     conn.close()
 
     store = RaceStore(path)
-    assert SCHEMA_VERSION == 8
+    assert SCHEMA_VERSION == 9
     detail = store.get_race(race)
     assert detail is not None
     assert (detail["winner_name"], detail["outcome"]) == ("Anna", None)

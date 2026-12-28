@@ -72,7 +72,9 @@
 }
 @keyframes tv-blink { 50% { opacity: 0.25; } }
 @keyframes tv-pulse { 50% { opacity: 0.65; } }
-.tv-session { font-weight: 800; letter-spacing: 0.16em; text-transform: uppercase; color: var(--tv-ink); font-size: 1.2em; padding: 0.15em 0.8em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 1px solid var(--tv-dim); border-radius: 0.3em; }
+.tv-session { font-weight: 800; letter-spacing: 0.16em; text-transform: uppercase; color: var(--tv-ink); font-size: 1.2em; padding: 0.15em 0.8em; display: flex; gap: 0.6em; min-width: 0; white-space: nowrap; border: 1px solid var(--tv-dim); border-radius: 0.3em; }
+.tv-session > span { overflow: hidden; text-overflow: ellipsis; }
+.tv-session > b { flex: none; } /* the counter is never cut */
 .tv-mode { font-weight: 700; letter-spacing: 0.22em; text-transform: uppercase; color: var(--tv-dim); font-size: 1.2em; white-space: nowrap; }
 
 .tv-centre { display: flex; align-items: center; gap: 1.6em; }

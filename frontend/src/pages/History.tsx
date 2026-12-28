@@ -287,7 +287,7 @@ export function History() {
                     <RaceBadges race={r} />
                   </span>
                 </td>
-                <td className="p-2 font-bold">{(!wasStopped(r) && r.winner_name) || '–'}</td>
+                <td className="p-2 font-bold">{(!wasStopped(r) && !r.by_best_lap && r.winner_name) || '–'}</td>
                 <td className="num p-2 text-right max-sm:hidden">{r.laps}</td>
                 <td className="num p-2 text-right">{f.lap(r.best_lap_ms)}</td>
                 <td className="p-2 text-right max-sm:hidden">
@@ -325,7 +325,7 @@ function Results({ data }: { data: RaceDetail }) {
   // Cars that never drove say nothing about the race.
   const cars = data.results.filter((c) => c.laps > 0)
   if (cars.length === 0) return <p className="mt-4 text-dim">{t('hist.no_result')}</p>
-  const byBest = rankedByBestLap(data.mode, cars)
+  const byBest = data.by_best_lap || rankedByBestLap(data.mode, cars)
   // Races saved before the incident feature lack these fields.
   const show = {
     penalty: cars.some((c) => (c.penalty_ms ?? 0) > 0),
@@ -343,7 +343,7 @@ function Results({ data }: { data: RaceDetail }) {
     <>
       {wasStopped(data) ? (
         <p className="mt-4 text-dim" data-testid="stopped-hint">{t('rc.result.stopped_hint')}</p>
-      ) : (
+      ) : byBest ? null : (
         <ol className="mt-4 grid gap-3 sm:grid-cols-3" data-testid="podium">
           {cars.slice(0, 3).map((c, i) => (
             <li
@@ -354,7 +354,7 @@ function Results({ data }: { data: RaceDetail }) {
               <span className={`text-4xl font-black ${i === 0 ? 'text-gold' : 'text-dim'}`}>{i + 1}</span>
               <span className="flex min-w-0 flex-col">
                 <strong className={`truncate ${i === 0 ? 'text-2xl' : 'text-xl'}`}>{name(c)}</strong>
-                <span className="num text-sm text-dim">{byBest ? f.lap(c.best_lap_ms) : gap(c, i === 0)}</span>
+                <span className="num text-sm text-dim">{gap(c, i === 0)}</span>
               </span>
             </li>
           ))}

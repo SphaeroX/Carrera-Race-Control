@@ -67,7 +67,8 @@ SettingsResponse = Settings & {
 RaceSummary = {
   id: number, started_at: string, finished_at: string | null,
   mode: RaceMode, laps: number, best_lap_ms: number | null,
-  winner_name: string | null,           // driver, else the car's nickname or name
+  winner_name: string | null,           // P1: driver, else the car's nickname or name
+  by_best_lap: boolean,                 // practice, qualifying: the UI names no winner
   outcome: "finished" | "stopped" | null,  // null: still open, or from before schema v8
   track_mode: "simulator" | "ble" | "serial" | null, layout: string | null,
 }
@@ -665,7 +666,7 @@ tap).
   who is assigned now. A driver sits in one car only.
 - **History.** A race without any lap is not kept: its row is deleted at the end and `race_id`
   becomes null. `RaceSummary` has `outcome` (`finished` / `stopped`; practice is always
-  `finished`), `track_mode` and `layout` (store schema v8); `DELETE /api/races/{id}` removes a
+  `finished`), `track_mode` and `layout` (store schema v8), `by_best_lap` (v9); `DELETE /api/races/{id}` removes a
   race with its laps (409 `busy` for the race in progress) and returns
   `{"races": RaceSummary[]}`. A track record set in it, on whatever layout, falls
   back to the best lap left in the history; event results keep their classification with
@@ -673,6 +674,8 @@ tap).
   a lap are removed, and races left open by a crash are closed (`stopped`) with results rebuilt
   from their laps. Only one server can use a `DATA_DIR`: it holds a lock on `carrera.lock` in
   it, and a second one stops with a message before it touches the data.
+- **State extras.** `by_best_lap`: this ranking is by best lap, nobody wins; it outlives the
+  event session it came from. `free_timing`: the current setting, so other devices follow it.
 - **Pace car.** `pace_car_out` follows the toggles sent by the app; it is recalled on stop,
   reset, finish and before a start in the app (nothing is sent for a START on the CU), and
   forgotten when another track is connected. It may be wrong after the CU was switched off.

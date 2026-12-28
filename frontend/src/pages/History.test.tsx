@@ -99,6 +99,15 @@ describe('race detail', () => {
     expect(screen.queryByTestId('result-incidents')).toBeNull()
   })
 
+  it('names no winner and shows no podium when the best lap decided', async () => {
+    vi.spyOn(api, 'race').mockResolvedValue(
+      detail({ by_best_lap: true, results: [car({ address: 0, driver_name: 'Papa', position: 1, laps: 4, best_lap_ms: 7000 })] }),
+    )
+    render(<HistoryDetail id={7} />)
+    expect(await screen.findByTestId('results-table')).toHaveTextContent('Papa')
+    expect(screen.queryByTestId('podium')).toBeNull()
+  })
+
   it('shows plain standings without a podium for a stopped race', async () => {
     vi.spyOn(api, 'race').mockResolvedValue(
       detail({ outcome: 'stopped', results: [car({ address: 0, driver_name: 'Papa', position: 1, laps: 4, total_time_ms: 30_000 })] }),

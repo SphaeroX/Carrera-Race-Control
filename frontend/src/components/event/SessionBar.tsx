@@ -54,7 +54,7 @@ export function SessionBar() {
           {t('ev.session_label', { n: index + 1, total, kind: sessionTitle(t, spec), spec: specSummary(t, spec) })}
         </span>
         {grid && race.phase === 'idle' && (
-          <span data-testid="session-grid" className="truncate text-sm text-dim">
+          <span data-testid="session-grid" className="min-w-0 flex-1 basis-40 truncate text-sm text-dim">
             {t('ev.grid')}: {grid.classification.slice(0, 6).map((r) => `${r.position}. ${r.name}`).join(' · ')}
           </span>
         )}

@@ -751,7 +751,8 @@ class RaceEngine:
         def beats(car: _Car, other: _Car) -> bool:
             """Does ``car`` get past ``other``, which has more laps, thanks to the penalties?"""
             extra = other.penalty_ms - car.penalty_ms
-            if other.laps == car.laps or extra <= 0 or not lap_ms:
+            # Without a completed lap nobody is classified ahead of a car that has one.
+            if not car.laps or other.laps == car.laps or extra <= 0 or not lap_ms:
                 return False
             lost, rest = divmod(extra, lap_ms)
             theirs = (lost - other.laps, (other.total_time_ms or 0) + rest)
@@ -853,6 +854,7 @@ class RaceEngine:
             aborted=self._aborted,
             start_aborted=self._start_aborted,
             jumped_address=self._jumped,
+            by_best_lap=self._ranks_by_best_lap,
         )
 
     def _most_laps(self) -> int:

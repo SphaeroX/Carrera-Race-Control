@@ -736,3 +736,16 @@ def test_the_start_press_that_halted_a_race_does_not_replace_its_result(light):
     assert race.engine.phase is RacePhase.FINISHED
     race.engine.handle(status(1))  # a new press is a new race
     assert race.engine.phase is RacePhase.STARTING
+
+
+def test_a_car_without_a_lap_never_beats_one_with_laps():
+    race = Race(laps(3))
+    race.cross(0, 0)
+    race.cross(1, 500)
+    race.cross(0, 8000)
+    race.engine._add_penalty(race.engine._cars[0], 30_000)
+    race.cross(0, 16_000)
+    race.cross(0, 24_000)
+    race.tick(120_000)
+    assert race.engine.phase is RacePhase.FINISHED
+    assert race.order() == [0, 1]

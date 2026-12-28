@@ -106,6 +106,13 @@ async def test_training_session_is_ranked_by_best_lap(tmp_path: Path) -> None:
         ctl.engine.handle(Timer(0, 25_000, 1))
         placed = [c.address for c in ctl.engine.state.cars if c.position is not None]
         assert placed == [1, 0]
+        # Ending the event does not turn the result into a race win, on screen or in the history.
+        race_id = ctl.engine.state.race_id
+        await ctl.stop_race()
+        ctl.stop_event()
+        state = ctl.race_state()
+        assert state.session is None and state.by_best_lap
+        assert race_id is not None and ctl.store.get_race(race_id)["by_best_lap"] is True
 
     await running(ctl, body)
 

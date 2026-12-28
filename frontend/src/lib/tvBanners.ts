@@ -134,7 +134,8 @@ export function chequeredBanner(race: RaceState, c: BannerContext): Banner {
   const drove = ranked.some((x) => x.laps > 0)
   const contest = hasWinner(race)
   const winner = contest && !race.aborted && drove ? ranked[0] : undefined
-  const title = race.aborted ? 'tv.results.aborted' : contest ? 'tv.banner.chequered' : 'tv.results.practice'
+  const list = race.session?.kind === 'qualifying' ? 'tv.results.quali_over' : 'tv.results.practice'
+  const title = race.aborted ? 'tv.results.aborted' : contest ? 'tv.banner.chequered' : list
   const subtitle = !drove
     ? c.t('tv.results.empty')
     : winner

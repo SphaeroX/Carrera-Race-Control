@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { TFunction } from '../i18n'
-import { liveCars } from './liveCars'
+import { liveCars, ranksByBestLap } from './liveCars'
 import type { CarState, RaceState } from './types'
 
 export type GapMode = 'gap' | 'interval'
@@ -95,5 +95,5 @@ export function flagTaker(race: RaceState): CarState | undefined {
 
 /** Practice and qualifying end with a list of best laps, not with somebody winning on the track. */
 export function hasWinner(race: RaceState): boolean {
-  return race.config.mode !== 'practice' && (race.session?.kind ?? 'race') === 'race'
+  return !ranksByBestLap(race)
 }

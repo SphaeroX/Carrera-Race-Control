@@ -504,7 +504,6 @@ export const de: Record<keyof typeof en, string> = {
   'ev.toast.false_start_penalty': 'Fehlstart von {name}: +{seconds} s Strafe',
   'ev.toast.false_start_restart': 'Fehlstart von {name}: die Ampel startet neu',
   'ev.toast.unknown_car': 'einem unbekannten Auto',
-  'ev.tv_session': '{name} · Session {n}/{total}',
   'ev.io_title': 'Export und Import',
   'ev.io_hint': 'Nimm dein Setup auf einen anderen Rechner mit oder sichere es. API-Schlüssel und Fahrerfotos sind nie dabei.',
   'ev.export_sections': 'Was exportieren?',

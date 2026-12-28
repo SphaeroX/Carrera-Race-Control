@@ -233,6 +233,8 @@ export interface RaceState {
   aborted: boolean // finished by Stop before the regular end (laps / timed)
   start_aborted: boolean // starting, but the lights were aborted by a false start
   jumped_address: number | null // who jumped the start, when known
+  by_best_lap: boolean // ranked by best lap (practice, qualifying): nobody wins
+  free_timing: boolean // the current setting
 }
 
 // ------------------------------------------------------------------ events
@@ -428,6 +430,7 @@ export interface RaceSummary {
   track_mode?: TrackMode | null // 'simulator' = not a real race
   outcome?: 'finished' | 'stopped' | null // null: old rows or still open
   winner_name: string | null
+  by_best_lap?: boolean // practice, qualifying: no winner
   laps: number
   best_lap_ms: number | null
 }

@@ -199,17 +199,15 @@ export function TvMode() {
     <div className="tv-root" data-testid="tv-mode" data-motion={reduced ? 'reduced' : 'full'} data-phase={race.phase} data-active={active}>
       <header className="tv-top">
         <div className="tv-top-left">
-          <span className="tv-live"><i />{t('tv.live')}</span>
+          {/* The hint needs the room of the LIVE chip and the mode while it shows. */}
+          {!(silent && !idle) && <span className="tv-live"><i />{t('tv.live')}</span>}
           {silent && !idle && <span className="tv-silent" data-testid="tv-sound-hint">{t('tv.sound.hint')}</span>}
           <div className="tv-what">
-            <span className="tv-mode">{t(race.free_run ? 'phase.free_run' : `mode.${race.config.mode}`)}</span>
+            {!(silent && !idle) && <span className="tv-mode">{t(race.free_run ? 'phase.free_run' : `mode.${race.config.mode}`)}</span>}
             {race.session && (
               <span className="tv-session" data-testid="tv-session">
-                {t('ev.tv_session', {
-                  name: race.session.name.trim() || t(`ev.kind.${race.session.kind}`),
-                  n: race.session.index + 1,
-                  total: race.session.total,
-                })}
+                <span>{race.session.name.trim() || t(`ev.kind.${race.session.kind}`)}</span>
+                <b>{race.session.index + 1}/{race.session.total}</b>
               </span>
             )}
           </div>
