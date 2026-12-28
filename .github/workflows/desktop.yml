@@ -52,7 +52,7 @@ jobs:
           - os-name: macOS
             os: mac
             arch: arm64
-            runner: macos-14 # Apple Silicon
+            runner: macos-15 # Apple Silicon (macos-14 is no longer offered)
             python-arch: arm64
           - os-name: Linux
             os: linux
