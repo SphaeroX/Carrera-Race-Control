@@ -70,6 +70,7 @@ export function car(over: Partial<CarState> & { address: number }): CarState {
     pit_stops: 0,
     finished: false,
     lap_times: [],
+    line_ms: [],
     current_sectors: [],
     last_sectors: [],
     best_sectors: [],

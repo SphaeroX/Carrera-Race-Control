@@ -674,6 +674,10 @@ tap).
   a lap are removed, and races left open by a crash are closed (`stopped`) with results rebuilt
   from their laps. Only one server can use a `DATA_DIR`: it holds a lock on `carrera.lock` in
   it, and a second one stops with a message before it touches the data.
+- **Race plot.** `CarState.line_ms`: the race clock at the start pass and at the end of each lap
+  (`laps + 1` entries once a car has crossed the line, else empty). It includes pauses and no
+  penalties. Results stored before this field, or rebuilt
+  after a crash, lack it; the history then uses `RaceDetail.laps`.
 - **State extras.** `by_best_lap`: this ranking is by best lap, nobody wins; it outlives the
   event session it came from. `free_timing`: the current setting, so other devices follow it.
 - **Pace car.** `pace_car_out` follows the toggles sent by the app; it is recalled on stop,

@@ -25,8 +25,59 @@ function fuelRace(): RaceState {
 }
 
 describe('ChartPanel', () => {
-  beforeEach(() => useStore.setState({ language: 'en' }))
+  beforeEach(() => {
+    localStorage.clear()
+    useStore.setState({ language: 'en' })
+  })
   afterEach(cleanup)
+
+  const lapsRace = (): RaceState => ({
+    ...raceState(),
+    phase: 'running',
+    race_time_ms: 20_000,
+    config: { ...raceState().config, mode: 'laps' },
+    cars: [
+      car({ address: 0, name: 'Rosso', position: 1, laps: 2, line_ms: [0, 8000, 16_080] }),
+      car({ address: 1, name: 'Blu', position: 2, laps: 1, line_ms: [300, 9000] }),
+    ],
+  })
+
+  it('switches the reference of the race plot and remembers it', async () => {
+    const { unmount } = render(<ChartPanel race={lapsRace()} />)
+    fireEvent.click(screen.getByTestId('chart-tab-race'))
+    expect(await screen.findByTestId('race-plot-chart', {}, { timeout: 4000 })).toBeInTheDocument() // lazy chunk
+    expect(screen.getByTestId('race-plot-average')).toHaveTextContent('8.040 s')
+    fireEvent.click(screen.getByTestId('race-plot-ref-fixed'))
+    expect(screen.getByLabelText('Reference lap in seconds')).toHaveValue(8)
+    fireEvent.change(screen.getByTestId('race-plot-fixed'), { target: { value: '7.5' } })
+    unmount()
+    render(<ChartPanel race={lapsRace()} />)
+    expect(screen.getByTestId('chart-tab-race')).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('race-plot-fixed')).toHaveValue(7.5)
+    fireEvent.click(screen.getByTestId('race-plot-ref-leader'))
+    expect(screen.queryByTestId('race-plot-fixed')).toBeNull()
+  })
+
+  it('freezes a fixed lap picked before the first lap at the first average', () => {
+    const race = lapsRace()
+    const { rerender } = render(<ChartPanel race={{ ...race, cars: [] }} />)
+    fireEvent.click(screen.getByTestId('chart-tab-race'))
+    fireEvent.click(screen.getByTestId('race-plot-ref-fixed'))
+    expect(screen.queryByTestId('race-plot-fixed')).toBeNull()
+    rerender(<ChartPanel race={race} />)
+    expect(screen.getByTestId('race-plot-fixed')).toHaveValue(8)
+    rerender(<ChartPanel race={{ ...race, cars: [{ ...race.cars[0], line_ms: [0, 8000, 16_080, 30_000] }] }} />)
+    expect(screen.getByTestId('race-plot-fixed')).toHaveValue(8)
+  })
+
+  it('says when the race plot starts, and has none where the best lap ranks', () => {
+    const { rerender } = render(<ChartPanel race={{ ...lapsRace(), cars: [] }} />)
+    fireEvent.click(screen.getByTestId('chart-tab-race'))
+    expect(screen.getByText('The race plot starts with the first completed lap.')).toBeInTheDocument()
+    rerender(<ChartPanel race={{ ...lapsRace(), by_best_lap: true }} />)
+    expect(screen.queryByTestId('chart-tab-race')).toBeNull()
+    expect(screen.getByTestId('chart-tab-times')).toHaveAttribute('aria-selected', 'true')
+  })
 
   it('offers lap times and best laps without fuel mode', () => {
     render(<ChartPanel race={raceState()} />)

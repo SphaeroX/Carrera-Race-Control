@@ -910,6 +910,7 @@ class RaceEngine:
             pit_stops=car.pit_stops,
             finished=car.finished,
             lap_times=list(car.lap_times),
+            line_ms=list(car.line_ms),
             current_sectors=current,
             last_sectors=last,
             best_sectors=best,

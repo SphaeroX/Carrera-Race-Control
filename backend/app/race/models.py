@@ -176,6 +176,7 @@ class CarState(BaseModel):
     pit_stops: int = 0
     finished: bool = False
     lap_times: list[int] = Field(default_factory=list)  # all completed lap times, in order
+    line_ms: list[int] = Field(default_factory=list)  # race clock at the start pass, lap 1, ...
     # Sector timing (Check Lane sensors). Sector i is the stretch that ENDS at the i-th
     # sensor in driving order: with Check Lanes 2 and 3 installed, sector 1 runs from the
     # start/finish line to sensor 2, sector 2 from sensor 2 to sensor 3, sector 3 from

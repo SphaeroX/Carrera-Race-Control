@@ -22,6 +22,20 @@ const race = (id: number, over: Partial<RaceSummary> = {}): RaceSummary => ({
   ...over,
 })
 
+it('offers the race plot for a race, but not where the best lap decided', async () => {
+  const laps = [8000, 16_000].map((ms, i) => ({ address: 0, lap_number: i + 1, lap_ms: 7800, race_time_ms: ms, valid: true }))
+  const detail = { ...race(1), config: emptyRace.config, laps, results: [car({ address: 0, laps: 2, position: 1 })] } as RaceDetail
+  const get = vi.spyOn(api, 'race').mockResolvedValue(detail)
+  const { unmount } = render(<HistoryDetail id={1} />)
+  fireEvent.click(await screen.findByTestId('hist-chart-race'))
+  expect(await screen.findByTestId('race-plot-chart', {}, { timeout: 4000 })).toBeInTheDocument() // lazy chunk
+  unmount()
+  get.mockResolvedValue({ ...detail, by_best_lap: true })
+  render(<HistoryDetail id={1} />)
+  expect(await screen.findByTestId('hist-chart-times')).toBeInTheDocument()
+  expect(screen.queryByTestId('hist-chart-race')).toBeNull()
+})
+
 beforeEach(() => {
   useStore.setState({ language: 'en', settings: settingsResponse(), race: emptyRace })
   vi.spyOn(api, 'bestLaps').mockResolvedValue({ layout: 'Oval', laps: [] })

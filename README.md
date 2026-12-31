@@ -21,6 +21,7 @@ Desktop builds are attached to every [release](https://github.com/Fabrimat/Carre
 - **AI commentator**: lines written live by an LLM (Anthropic or OpenAI) or from templates, spoken with ElevenLabs; a priority director so it never talks over itself; character budgets.
 - **Event mode**: driver roster with photos, "Who's driving?" by tap, voice or crossing the line; programs with practice, qualifying and race; false start rules and penalties; event context for the commentator; JSON export and import.
 - **Incidents**: a car that stops on the track is flagged as probably off; marshal call panel with a "Back on track" button, OFF marker on the map, yellow flag on TV, commentator call; optional automatic pace car and incident penalties.
+- **Race plot**: the gap of every car over the laps, against the average lap, a fixed lap time or the leader; switch between the charts live and in the results.
 - **Fuel strategy**: in the CU's fuel mode, laps left per car, "pit by lap N" warnings and a fuel chart; optional mandatory pit stops with penalties.
 - **Car brand logos**: a logo library (PNG, JPEG, WebP, SVG) shown in the leaderboard, TV tower and history.
 - **Keyboard shortcuts** for every main action, a `?` help overlay, rebinding in Settings.

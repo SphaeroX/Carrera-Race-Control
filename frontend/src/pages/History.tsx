@@ -7,6 +7,9 @@ import { BestLapsTable, useBestLaps } from '../components/BestLaps'
 import { CarLogo } from '../components/CarLogo'
 import { LazyLapChart } from '../components/LazyLapChart'
 import { seriesFromLaps } from '../lib/series'
+import { tracesFromLaps } from '../lib/raceTrace'
+import { RacePlot } from '../components/RacePlot'
+import { TabStrip } from '../components/TabStrip'
 import { useStore } from '../lib/store'
 import type { CarState, Language, RaceDetail, RaceMode, RacePhase, RaceSummary, TrackRecordInfo } from '../lib/types'
 
@@ -407,9 +410,34 @@ function Results({ data }: { data: RaceDetail }) {
         </table>
       </div>
       {show.penalty && !byBest && <p className="mt-2 text-sm text-dim">{t('hist.penalty_note')}</p>}
-      <h3 className="mb-2 mt-6 text-sm font-bold uppercase tracking-widest text-dim">{t('chart.title')}</h3>
-      <LazyLapChart series={seriesFromLaps(data.laps, cars)} />
+      <Charts data={data} cars={cars} byBest={byBest} />
     </>
+  )
+}
+
+/** Lap times and, for a race, the race plot. */
+function Charts({ data, cars, byBest }: { data: RaceDetail; cars: CarState[]; byBest: boolean }) {
+  const t = useT()
+  const [tab, setTab] = useState<'times' | 'race'>('times')
+  const views = byBest ? (['times'] as const) : (['times', 'race'] as const)
+  const view = byBest ? 'times' : tab
+  return (
+    <section className="mt-6">
+      <TabStrip
+        id="hist-chart"
+        label={t('fuel.tabs')}
+        tabs={views.map((v) => ({ key: v, title: t(`fuel.tab.${v}`) }))}
+        active={view}
+        onSelect={setTab}
+      />
+      <div id="hist-chartpanel" role="tabpanel" aria-labelledby={`hist-chart-${view}`}>
+        {view === 'times' ? (
+          <LazyLapChart series={seriesFromLaps(data.laps, cars)} />
+        ) : (
+          <RacePlot traces={tracesFromLaps(data.laps, cars)} height={400} />
+        )}
+      </div>
+    </section>
   )
 }
 

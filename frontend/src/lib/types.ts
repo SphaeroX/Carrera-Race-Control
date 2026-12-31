@@ -101,6 +101,7 @@ export interface CarState {
   pit_stops: number
   finished: boolean
   lap_times: number[]
+  line_ms: number[] // race clock at the start pass and at each lap end (missing in old stored results)
   // Sector timing (Check Lanes), arrays of length RaceState.num_sectors.
   current_sectors: (number | null)[]
   last_sectors: (number | null)[]

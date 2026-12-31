@@ -2,16 +2,7 @@ import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, X
 import { useFormat, useT } from '../i18n/useT'
 import { deriveDriverCodes } from '../lib/driverCodes'
 import type { Series } from '../lib/series'
-
-/** Short code at the last point of a line, instead of a legend. */
-function EndLabel({ x, y, index, last, code, color }: { x?: number | string; y?: number | string; index?: number; last: number; code: string; color: string }) {
-  if (index !== last || x === undefined || y === undefined) return null
-  return (
-    <text x={Number(x) + 8} y={Number(y)} dy={4} fill={color} fontSize={12} fontWeight={800} stroke="#14181d" strokeWidth={3} paintOrder="stroke">
-      {code}
-    </text>
-  )
-}
+import { ChartEndLabel } from './ChartEndLabel'
 
 /** Recharts line chart. Lazy-loaded through LazyLapChart so recharts stays out of the main chunk. */
 export default function LapChart({
@@ -72,7 +63,7 @@ export default function LapChart({
               label={
                 endLabels
                   ? (p: { x?: number | string; y?: number | string; index?: number }) => (
-                      <EndLabel key={p.index} x={p.x} y={p.y} index={p.index} last={(s.points.at(-1)?.lap ?? 0) - 1} code={codes.get(s.address) ?? ''} color={s.color} />
+                      <ChartEndLabel key={p.index} x={p.x} y={p.y} index={p.index} last={(s.points.at(-1)?.lap ?? 0) - 1} code={codes.get(s.address) ?? ''} color={s.color} />
                     )
                   : undefined
               }

@@ -118,6 +118,20 @@ def test_lap_over_a_pause_counts_but_is_not_valid():
     assert lap.valid
 
 
+def test_line_ms_has_the_start_pass_and_every_lap_on_the_race_clock():
+    race = Race(laps(20))
+    assert race.car(0).line_ms == []
+    race.cross(0, 400)
+    assert race.car(0).line_ms == [400]
+    race.cross(0, 6400)
+    race.pause(8000)
+    race.resume(14_000)
+    race.cross(0, 18_400)
+    car = race.car(0)
+    assert car.line_ms == [400, 6400, 18_400]
+    assert car.line_ms[-1] == car.total_time_ms and len(car.line_ms) == car.laps + 1
+
+
 def test_fast_lap_inside_a_pause_is_no_best_lap_and_teaches_nothing():
     race = Race(laps(20))
     race.engine.set_declared_sensors([2])
