@@ -34,7 +34,7 @@ export default function RacePlotChart({
             contentStyle={{ background: '#14181d', border: '1px solid #2a323b' }}
             formatter={(v) => `${formatDelta(Number(v), lang)} s`}
             labelFormatter={(l) => `${t('chart.lap')} ${l}`}
-            itemSorter={(item) => -Number(item.value)}
+            itemSorter={(item) => Number(item.value)}
           />
           {!endLabels && <Legend />}
           {traces.map((s) => (

@@ -1,9 +1,9 @@
 import type { CarState, Lap } from './types'
 
 /**
- * Race plot (race trace): how far each car is ahead of (+) or behind (−) a reference at every
- * line crossing. The top line leads, a rising line is faster than the reference, a crossing of
- * two lines is an overtake. Uses the race clock, so a pause is a step that all cars share.
+ * Race plot (race trace): the time of each car minus a reference at every line crossing, so
+ * minus is faster, as in timing. The bottom line leads, a falling line is faster than the
+ * reference, a crossing of two lines is an overtake. Uses the race clock, so a pause is a step that all cars share.
  */
 export interface Trace {
   address: number
@@ -48,7 +48,7 @@ export function averageLapMs(traces: Trace[]): number | null {
   return (end - startMs(traces)) / laps
 }
 
-/** Chart rows from lap 0: `c<address>` = ms ahead of the reference. `lapMs` is unused for `leader`. */
+/** Chart rows from lap 0: `c<address>` = ms behind the reference, minus = ahead. `lapMs` is unused for `leader`. */
 export function traceRows(traces: Trace[], reference: Reference, lapMs: number): Record<string, number>[] {
   if (traces.length === 0) return []
   const start = startMs(traces)
@@ -56,7 +56,7 @@ export function traceRows(traces: Trace[], reference: Reference, lapMs: number):
     const there = traces.filter((t) => lap < t.times.length)
     const target = reference === 'leader' ? Math.min(...there.map((t) => t.times[lap])) : start + lap * lapMs
     const row: Record<string, number> = { lap }
-    for (const t of there) row[`c${t.address}`] = Math.round(target - t.times[lap])
+    for (const t of there) row[`c${t.address}`] = Math.round(t.times[lap] - target) + 0 // no -0
     return row
   })
 }

@@ -24,22 +24,22 @@ describe('race trace', () => {
   it('averages the laps of the car in front, whose line then ends at zero', () => {
     expect(averageLapMs(traces)).toBe((25_100 - 500) / 3)
     const rows = traceRows(traces, 'average', averageLapMs(traces)!)
-    expect(rows[0]).toEqual({ lap: 0, c0: 0, c1: -400, c2: -500 })
-    expect(rows[3]).toEqual({ lap: 3, c0: -1400, c1: 0 })
+    expect(rows[0]).toEqual({ lap: 0, c0: 0, c1: 400, c2: 500 })
+    expect(rows[3]).toEqual({ lap: 3, c0: 1400, c1: 0 })
     expect(averageLapMs([])).toBeNull()
   })
 
-  it('measures against a fixed lap time: faster laps rise', () => {
+  it('measures against a fixed lap time: faster laps fall', () => {
     const rows = traceRows(traces, 'fixed', 8500)
-    expect(rows.map((r) => r.c0)).toEqual([0, 500, 1000, -500])
+    expect(rows.map((r) => r.c0)).toEqual([0, -500, -1000, 500])
   })
 
   it('measures against the first car at each lap', () => {
     expect(traceRows(traces, 'leader', 0)).toEqual([
-      { lap: 0, c0: 0, c1: -400, c2: -500 },
-      { lap: 1, c0: 0, c1: -1000, c2: -3500 },
-      { lap: 2, c0: 0, c1: -1000, c2: -7500 },
-      { lap: 3, c0: -1400, c1: 0 },
+      { lap: 0, c0: 0, c1: 400, c2: 500 },
+      { lap: 1, c0: 0, c1: 1000, c2: 3500 },
+      { lap: 2, c0: 0, c1: 1000, c2: 7500 },
+      { lap: 3, c0: 1400, c1: 0 },
     ])
     expect(traceRows([], 'leader', 0)).toEqual([])
   })

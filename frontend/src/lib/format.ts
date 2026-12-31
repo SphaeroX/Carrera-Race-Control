@@ -34,7 +34,7 @@ export function formatGap(ms: number, lang: Language = 'en'): string {
   return `+${formatLapTime(ms, lang)}`
 }
 
-/** Signed seconds, "+1.234" or "−0.5": ms ahead of (+) or behind (−) a reference. */
+/** Signed seconds, "+1.234" or "−0.5": ms behind (+) or ahead of (−) a reference. */
 export function formatDelta(ms: number, lang: Language = 'en', digits = 3): string {
   return (ms / 1000).toLocaleString(LOCALES[lang], {
     minimumFractionDigits: digits,
