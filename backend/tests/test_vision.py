@@ -18,8 +18,9 @@ from app.track.vision import (
     build_draft,
     decode_image,
     extract_json_object,
-    image_aspect,
+    image_size,
     layout_from_photo,
+    seen_size,
 )
 
 
@@ -59,6 +60,11 @@ def oval(count: int = 48) -> list[list[int]]:
         ]
         for i in range(count)
     ]
+
+
+def pixels(width: int = 120, height: int = 80) -> list[list[float]]:
+    """The oval in pixels, as an Anthropic model is asked to answer."""
+    return [[x * width / 1000, y * height / 1000] for x, y in oval()]
 
 
 def reply(**overrides: Any) -> str:
@@ -102,7 +108,7 @@ class ApiError(Exception):
 def test_decode_image_sniffs_type_and_aspect() -> None:
     data, media = decode_image(b64(make_png(120, 80)))
     assert media == "image/png"
-    assert image_aspect(data, media) == pytest.approx(1.5)
+    assert image_size(data, media) == (120, 80)
 
 
 def test_decode_image_rejects_unknown_magic_and_bad_base64() -> None:
@@ -127,15 +133,24 @@ def test_jpeg_and_webp_headers() -> None:
         b"\xff\xc0\x00\x11\x08" + struct.pack(">HH", 400, 300) + b"\x03" + b"\0" * 9
     )  # height, width
     jpeg = b"\xff\xd8\xff\xe0\x00\x04\x00\x00" + sof
-    assert image_aspect(jpeg, "image/jpeg") == pytest.approx(0.75)
+    assert image_size(jpeg, "image/jpeg") == (300, 400)
     webp = (
         b"RIFF\0\0\0\0WEBPVP8X"
         + b"\0" * 8
         + (199).to_bytes(3, "little")
         + (99).to_bytes(3, "little")
     )
-    assert image_aspect(webp, "image/webp") == pytest.approx(2.0)
-    assert image_aspect(b"\xff\xd8\xff", "image/jpeg") is None
+    assert image_size(webp, "image/webp") == (200, 100)
+    assert image_size(b"\xff\xd8\xff", "image/jpeg") is None
+
+
+def test_seen_size_follows_the_limits_of_the_model() -> None:
+    assert seen_size(1600, 1200) == (1600, 1200)
+    for width, height in ((4000, 3000), (3000, 4000), (6000, 1000)):
+        w, h = seen_size(width, height)
+        assert w / h == pytest.approx(width / height, rel=0.01)
+        assert math.ceil(w / 28) * math.ceil(h / 28) <= 4784 and max(w, h) <= 2576
+    assert seen_size(4000, 3000)[0] > 2100
 
 
 # --------------------------------------------------------------------------- parsing
@@ -170,12 +185,46 @@ def test_build_draft_rotates_to_start_index() -> None:
     assert draft.layout.points[0] == pytest.approx((0.5, 0.75), abs=0.01)
 
 
+def test_build_draft_reads_the_track_sections() -> None:
+    pieces = [
+        ["start", None, 100, 500],
+        ["straight", "left", 200, 500],  # a turn on a straight means nothing
+        ["curve_1_60", "right", 300, 1200, False],  # outside the image: clamped
+        ["straight_third", None, 1, 1, True],  # at the very corner, still on the grid
+        ["curve_1_60", None, 1, 1],  # a curve needs a turn
+        ["loop", None, 1, 1],
+        ["straight", None, "a", 1],
+        "straight",
+    ]
+    draft = build_draft(reply(pieces=pieces), name="Oval", aspect=1.5)
+    assert [(p.kind, p.turn, p.x, p.y) for p in draft.pieces] == [
+        ("start", None, 0.1, 0.5),
+        ("straight", None, 0.2, 0.5),
+        ("curve_1_60", "right", 0.3, 1.0),
+        ("straight_third", None, 0.001, 0.001),
+    ]
+    assert [p.sure for p in draft.pieces] == [True, True, False, True]
+    assert draft.layout.pieces == []
+    assert build_draft(reply(pieces="?"), name="n", aspect=1.0).pieces == []
+
+
+def test_absurd_numbers_and_nesting_do_not_crash() -> None:
+    draft = build_draft(
+        reply(pieces=[["straight", None, 10**400, 1], ["start", None, 100, 500]]),
+        name="n",
+        aspect=1.0,
+    )
+    assert [p.kind for p in draft.pieces] == ["start"]
+    with pytest.raises(VisionError):
+        build_draft('{"a": ' + "[" * 200_000, name="n", aspect=1.0)
+
+
 def test_bad_start_index_falls_back_to_zero() -> None:
     draft = build_draft(reply(start_index=999), name="Oval", aspect=1.5)
     assert draft.layout.points[0] == pytest.approx((0.9, 0.5), abs=0.01)
 
 
-def test_model_aspect_used_only_when_image_aspect_unknown() -> None:
+def test_model_aspect_used_only_when_image_size_unknown() -> None:
     assert build_draft(reply(aspect=2.0), name="n", aspect=None).layout.aspect == 2.0
     assert build_draft(reply(aspect=2.0), name="n", aspect=1.0).layout.aspect == 1.0
 
@@ -213,7 +262,7 @@ def test_found_false_surfaces_the_model_notes() -> None:
 
 
 async def test_layout_from_photo_builds_the_request() -> None:
-    client = fake_client("Here you go: " + reply())
+    client = fake_client("Here you go: " + reply(points=pixels()))
     draft = await layout_from_photo(
         api_key="k",
         model="vision-model",
@@ -226,11 +275,14 @@ async def test_layout_from_photo_builds_the_request() -> None:
     call = client.messages.calls[0]
     assert call["model"] == "vision-model"
     assert call["thinking"] == {"type": "adaptive"}
-    assert call["output_config"] == {"effort": "low"}
+    assert call["output_config"] == {"effort": "high"}
     image, text = call["messages"][0]["content"]
     assert image["type"] == "image"
     assert image["source"]["media_type"] == "image/png"
     assert "Italian" in text["text"]
+    assert "120 (right edge)" in text["text"]
+    assert "80 (bottom edge)" in text["text"] and "{" + "width}" not in text["text"]
+    assert draft.layout.points[0] == pytest.approx((0.9, 0.5), abs=0.01)
 
 
 async def test_no_key_is_llm_unavailable() -> None:
@@ -336,7 +388,7 @@ async def test_400_on_thinking_form_retries_once_with_the_other_form() -> None:
                 raise ThinkingError(400)
             return await super().create(**kwargs)
 
-    client = SimpleNamespace(messages=Flaky(reply()))
+    client = SimpleNamespace(messages=Flaky(reply(points=pixels())))
     draft = await layout_from_photo(
         api_key="k",
         model="m",
@@ -411,7 +463,7 @@ async def test_openai_request_is_a_data_url_image_plus_the_same_prompt() -> None
     assert image["type"] == "input_image"
     assert image["image_url"] == f"data:image/png;base64,{image_b64}"
     assert text["type"] == "input_text" and "Italian" in text["text"]
-    assert "0..1000 grid" in text["text"]
+    assert "1000 (bottom edge)" in text["text"]
 
 
 async def test_openai_no_key_is_llm_unavailable() -> None:

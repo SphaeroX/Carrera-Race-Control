@@ -1,9 +1,14 @@
 """Photo -> track layout draft, using an Anthropic or OpenAI vision model.
 
 The browser sends a (downscaled, re-encoded) photo of the track; the model returns the
-closed centre line as ~40-60 integer points on a 0..1000 grid. We convert it to fractions
+closed centre line as ~40-60 integer points: pixels for Anthropic (Claude places things
+better in pixels than on a normalised grid), a 0..1000 grid for OpenAI. We convert it to fractions
 of the FULL image (so the editor can overlay the photo exactly), rotate it so the guessed
 start/finish straight comes first, smooth and resample it to ~200 points.
+
+The same reply lists the track sections in driving order. The editor builds the track from
+them with their real dimensions (frontend/src/lib/trackPieces.ts); the centre line is the
+fallback when they are missing.
 
 The image and the API key are never logged or stored. No retries: one call, one timeout.
 """
@@ -18,16 +23,21 @@ import math
 import struct
 from typing import Any, Literal
 
+from pydantic import ValidationError
+
 from app.commentary.llm import response_text
-from app.race.models import LayoutDraft, TrackLayout
+from app.race.models import DetectedPiece, LayoutDraft, TrackLayout, TrackPiece
 
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
-TIMEOUT_S = 45.0
+TIMEOUT_S = 240.0  # identifying every section takes the model a while
 OUTPUT_POINTS = 200
 MIN_POINTS = 8
 MIN_PATH_LENGTH = 0.25  # in image fractions; anything shorter is not a track
-GRID = 1000.0
+GRID = (1000, 1000)
+MAX_EDGE = 2576  # Claude scales larger images down to these limits
+MAX_TILES = 4784
 MAX_NOTES = 500
+MAX_PIECES = 200
 DEFAULT_ASPECT = 1.5
 
 VisionCode = Literal["llm_unavailable", "photo_unrecognised", "image_too_large", "invalid_image"]
@@ -39,18 +49,46 @@ _LANGUAGE_NAMES = {"en": "English", "it": "Italian", "de": "German"}
 PROMPT = (
     "The image is a photo or drawing of a slot car (Carrera) race track. Find the closed "
     "track and trace its CENTRE LINE as a polygon, in driving order.\n"
-    "Coordinates: integers on a 0..1000 grid over the WHOLE image, x from 0 (left edge) to "
-    "1000 (right edge), y from 0 (top edge) to 1000 (bottom edge), whatever the image "
-    "aspect ratio. Use about 40 to 60 points, evenly spread along the track, denser in "
+    "Coordinates: integers over the WHOLE image, x from 0 (left edge) to {width} (right "
+    "edge), y from 0 (top edge) to {height} (bottom edge). Use about 40 to 60 points, "
+    "evenly spread along the track, denser in "
     "tight curves. Do not repeat the first point at the end.\n"
     "Pick the start/finish straight (a marked line, the longest straight, or the control "
     "unit area) and give the index of the point on it as start_index (0 if unknown). If "
     "the driving direction is not visible, guess it and say so in the notes.\n"
+    "\n"
+    "Then identify every single track section (Carrera Digital 124/132, Evolution). They are "
+    "standard parts, so every section is exactly one of these kinds:\n"
+    "- straight: 345 mm, 1.7 times as long as wide\n"
+    "- straight_third: 115 mm, straight_quarter: 86 mm, both shorter than wide\n"
+    "- start: the straight with the control unit / connecting section or the start line\n"
+    "- check_lane, lane_change (the slots cross over), crossing: special straights of 345 mm\n"
+    "- curve_1_60: tightest radius, 3 sections make a half circle (outer diameter 0.8 m)\n"
+    "- curve_1_30: the same radius, 6 sections make a half circle\n"
+    "- curve_2_30: 6 make a half circle of 1.2 m outer diameter; curve_3_30: 6 make 1.6 m\n"
+    "- curve_4_15: widest radius, 12 make a half circle of 2 m outer diameter\n"
+    "How to do it: go along the track from the start section in driving order. Sections meet "
+    "at joints, thin lines straight across the track; one section lies between two joints. "
+    "The track is 198 mm wide everywhere, so use its width next to a section as the ruler: it "
+    "shows the length of a straight and, in a curve, the inner radius (1, 2, 3 or 4 track "
+    "widths for radius 1 to 4). Perspective makes far sections look smaller, so always "
+    "compare with the width at the same place. Where joints are hard to see, divide the "
+    "length between two clear points by the length of a section.\n"
+    "Lane change curves count as curve_1_60. Leave out borders, guard rails and pit lane "
+    "sections beside the track. A crossing is passed twice, so list it twice. For a curve "
+    "give the turn, left or right, as the driver sees it. Give the centre of each section in "
+    "the same coordinates. Do not skip hidden sections: infer them. Mark each section true if "
+    "you clearly see both its joints, false if you inferred or guessed it. Finally check "
+    "that the turns add up to a closed lap (360 degrees, or 0 for a figure of eight) and that "
+    "opposite sides of the track have matching lengths; if not, look again and correct the "
+    "section you are least sure of.\n"
     'Reply with ONLY one JSON object, no markdown, in this exact shape: {"found": bool, '
     '"points": [[x, y], ...], "start_index": int, "aspect": width/height of the image as a '
-    'number, "notes": "short remarks for the user (guessed direction, hidden parts, '
+    'number, "pieces": [["straight", null, x, y, true], ["curve_1_60", "left", x, y, false], '
+    '...], "notes": "short remarks for the user (guessed direction, hidden parts, '
     'confidence) in {language}"}. If there is no track in the image, reply '
-    '{"found": false, "points": [], "start_index": 0, "aspect": 1.5, "notes": "why"}.'
+    '{"found": false, "points": [], "start_index": 0, "aspect": 1.5, "pieces": [], '
+    '"notes": "why"}.'
 )
 
 
@@ -86,8 +124,8 @@ def decode_image(image_base64: str) -> tuple[bytes, MediaType]:
     raise VisionError(422, "Only JPEG, PNG and WebP images are accepted", "invalid_image")
 
 
-def image_aspect(data: bytes, media_type: MediaType) -> float | None:
-    """width / height read from the file header, or None when it cannot be parsed."""
+def image_size(data: bytes, media_type: MediaType) -> tuple[int, int] | None:
+    """(width, height) read from the file header, or None when it cannot be parsed."""
     size = _png_size(data) if media_type == "image/png" else None
     if media_type == "image/jpeg":
         size = _jpeg_size(data)
@@ -95,7 +133,28 @@ def image_aspect(data: bytes, media_type: MediaType) -> float | None:
         size = _webp_size(data)
     if size is None or size[0] <= 0 or size[1] <= 0:
         return None
-    return size[0] / size[1]
+    return size
+
+
+def seen_size(width: int, height: int) -> tuple[int, int]:
+    """The size Claude looks at: larger images are scaled down before the model sees them."""
+
+    def fits(w: int, h: int) -> bool:
+        across, down = math.ceil(w / 28), math.ceil(h / 28)
+        return max(across, down) * 28 <= MAX_EDGE and across * down <= MAX_TILES
+
+    if fits(width, height):
+        return width, height
+    long, short = max(width, height), min(width, height)
+    low, high = 1, long
+    while low + 1 < high:
+        middle = (low + high) // 2
+        if fits(middle, max(round(middle * short / long), 1)):
+            low = middle
+        else:
+            high = middle
+    other = max(round(low * short / long), 1)
+    return (low, other) if width >= height else (other, low)
 
 
 def _png_size(data: bytes) -> tuple[int, int] | None:
@@ -150,6 +209,8 @@ def extract_json_object(text: str) -> dict[str, Any] | None:
     while index != -1:
         try:
             value, _ = decoder.raw_decode(text, index)
+        except RecursionError:
+            return None  # nested without end: a stuck model, not an answer
         except ValueError:
             index = text.find("{", index + 1)
             continue
@@ -162,24 +223,58 @@ def extract_json_object(text: str) -> dict[str, Any] | None:
 def _num(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    return float(value) if math.isfinite(value) else None
+    try:
+        return float(value) if math.isfinite(value) else None
+    except OverflowError:
+        return None
 
 
-def _parse_points(raw: Any) -> list[tuple[float, float]]:
-    """Valid [x, y] pairs as image fractions (0..1). Accepts the 0..1000 grid or 0..1."""
-    pairs: list[tuple[float, float]] = []
-    if not isinstance(raw, list):
-        return pairs
-    for item in raw:
-        if not isinstance(item, list | tuple) or len(item) != 2:
-            continue
-        x, y = _num(item[0]), _num(item[1])
-        if x is not None and y is not None:
-            pairs.append((x, y))
+Grid = tuple[int, int]
+
+
+def _pair(raw: Any) -> tuple[float, float] | None:
+    if not isinstance(raw, list | tuple) or len(raw) != 2:
+        return None
+    x, y = _num(raw[0]), _num(raw[1])
+    return None if x is None or y is None else (x, y)
+
+
+def _to_fractions(pairs: list[tuple[float, float]], grid: Grid) -> list[tuple[float, float]]:
+    """Coordinates on the grid as image fractions (0..1); fractions are accepted too."""
     if not pairs:
-        return pairs
-    scale = 1.0 if max(max(x, y) for x, y in pairs) <= 1.0 else GRID
-    return [(min(1.0, max(0.0, x / scale)), min(1.0, max(0.0, y / scale))) for x, y in pairs]
+        return []
+    width, height = (1, 1) if max(max(x, y) for x, y in pairs) <= 1.0 else grid
+    return [(min(1.0, max(0.0, x / width)), min(1.0, max(0.0, y / height))) for x, y in pairs]
+
+
+def _parse_points(raw: Any, grid: Grid) -> list[tuple[float, float]]:
+    """Valid [x, y] pairs as image fractions."""
+    items = raw if isinstance(raw, list) else []
+    return _to_fractions([pair for item in items if (pair := _pair(item))], grid)
+
+
+def _parse_pieces(raw: Any, grid: Grid) -> list[DetectedPiece]:
+    """The sections in order. An unusable entry is dropped: the editor closes such gaps."""
+    found: list[tuple[TrackPiece, bool]] = []
+    places: list[tuple[float, float]] = []
+    for item in raw[:MAX_PIECES] if isinstance(raw, list) else []:
+        if not isinstance(item, list | tuple) or len(item) not in (4, 5):
+            continue
+        kind, turn, place = item[0], item[1], _pair(item[2:4])
+        if not isinstance(kind, str) or place is None:
+            continue
+        try:
+            piece = TrackPiece.model_validate(
+                {"kind": kind, "turn": turn if kind.startswith("curve_") else None}
+            )
+        except ValidationError:
+            continue
+        found.append((piece, len(item) == 4 or item[4] is True))
+        places.append(place)
+    return [
+        DetectedPiece(kind=piece.kind, turn=piece.turn, x=x, y=y, sure=sure)
+        for (piece, sure), (x, y) in zip(found, _to_fractions(places, grid), strict=True)
+    ]
 
 
 def _dedupe_closed(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
@@ -239,8 +334,10 @@ def _resample_closed(points: list[tuple[float, float]], count: int) -> list[tupl
     return out
 
 
-def build_draft(reply: str, *, name: str, aspect: float | None) -> LayoutDraft:
-    """Turn the model's text reply into a draft; raises VisionError(photo_unrecognised)."""
+def build_draft(reply: str, *, name: str, aspect: float | None, grid: Grid = GRID) -> LayoutDraft:
+    """Turn the model's text reply into a draft; raises VisionError(photo_unrecognised).
+
+    ``grid`` is the coordinate range the model was asked to use."""
     data = extract_json_object(reply)
     if data is None:
         raise VisionError(422, "The model reply had no JSON object", "photo_unrecognised")
@@ -248,7 +345,7 @@ def build_draft(reply: str, *, name: str, aspect: float | None) -> LayoutDraft:
     notes = notes.strip()[:MAX_NOTES] if isinstance(notes, str) else ""
     if data.get("found") is not True:
         raise VisionError(422, notes or "No closed track found in the photo", "photo_unrecognised")
-    points = _dedupe_closed(_parse_points(data.get("points")))
+    points = _dedupe_closed(_parse_points(data.get("points"), grid))
     if len(points) < MIN_POINTS or _closed_length(points) < MIN_PATH_LENGTH:
         raise VisionError(422, "The traced track is too short or too coarse", "photo_unrecognised")
     start = data.get("start_index")
@@ -263,7 +360,7 @@ def build_draft(reply: str, *, name: str, aspect: float | None) -> LayoutDraft:
         aspect = model_aspect if model_aspect is not None else DEFAULT_ASPECT
     aspect = min(9.9, max(0.11, aspect))
     layout = TrackLayout(name=name, points=clamped, aspect=aspect, source="photo")
-    return LayoutDraft(layout=layout, notes=notes)
+    return LayoutDraft(layout=layout, notes=notes, pieces=_parse_pieces(data.get("pieces"), grid))
 
 
 # --------------------------------------------------------------------------- API call
@@ -276,15 +373,15 @@ class AnthropicVision:
         self._client = client
 
     async def _ask(self, model: str, messages: list[dict[str, Any]]) -> Any:
-        """One Messages call. Newer models (Opus) want adaptive thinking with a low effort;
+        """One Messages call. Newer models (Opus) want adaptive thinking;
         older ones (Haiku) want thinking disabled: on a 400 the other form is tried once."""
         client = self._client
         try:
             return await client.messages.create(
                 model=model,
-                max_tokens=6000,
+                max_tokens=24000,
                 thinking={"type": "adaptive"},
-                output_config={"effort": "low"},
+                output_config={"effort": "high"},
                 messages=messages,
             )
         except Exception as exc:  # noqa: BLE001 - only a 400 about the thinking form is retried
@@ -292,7 +389,7 @@ class AnthropicVision:
                 raise
         return await client.messages.create(
             model=model,
-            max_tokens=4000,
+            max_tokens=8000,
             thinking={"type": "disabled"},
             messages=messages,
         )
@@ -332,7 +429,7 @@ class OpenAIVision:
     async def describe(self, *, model: str, image_base64: str, media_type: str, prompt: str) -> str:
         response = await self._client.responses.create(
             model=model,
-            max_output_tokens=8000,  # reasoning tokens count here too
+            max_output_tokens=24000,  # reasoning tokens count here too
             reasoning={"effort": self._effort},
             store=False,
             input=[
@@ -369,7 +466,8 @@ async def layout_from_photo(
         label = "OpenAI" if provider == "openai" else "Anthropic"
         raise VisionError(503, f"No {label} API key configured", "llm_unavailable")
     data, media_type = decode_image(image_base64)
-    aspect = image_aspect(data, media_type)
+    size = image_size(data, media_type)
+    grid = seen_size(*size) if size and provider == "anthropic" else GRID
     if client is None:
         if provider == "openai":
             from openai import AsyncOpenAI
@@ -382,7 +480,11 @@ async def layout_from_photo(
     backend = (
         OpenAIVision(client, reasoning_effort) if provider == "openai" else AnthropicVision(client)
     )
-    prompt = PROMPT.replace("{language}", _LANGUAGE_NAMES.get(language, "English"))
+    prompt = (
+        PROMPT.replace("{language}", _LANGUAGE_NAMES.get(language, "English"))
+        .replace("{width}", str(grid[0]))
+        .replace("{height}", str(grid[1]))
+    )
     try:
         text = await asyncio.wait_for(
             backend.describe(
@@ -408,4 +510,4 @@ async def layout_from_photo(
         if status is None or status == 429 or status >= 500:
             raise VisionError(503, detail, "llm_unavailable") from exc
         raise VisionError(422, detail, "photo_unrecognised") from exc
-    return build_draft(text, name=name, aspect=aspect)
+    return build_draft(text, name=name, aspect=size[0] / size[1] if size else None, grid=grid)

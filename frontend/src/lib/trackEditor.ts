@@ -16,6 +16,7 @@ import {
   toDisplay,
   type Pt,
 } from './geometry'
+import { buildTrack, closure, reversePieces, SHAPES, toStored, type EditorPiece } from './trackPieces'
 import type { LayoutSensor, TrackLayout } from './types'
 
 export const PATH_POINTS = 150 // resolution of the saved centre line
@@ -33,11 +34,22 @@ export interface EditorDoc {
   aspect: number
   sensors: LayoutSensor[]
   pitS: number | null
+  /** Track sections in driving order. When their lap closes, `path` was built from them. */
+  pieces: EditorPiece[]
+  /** Direction of the first section in degrees. */
+  heading: number
+  /** The closed lap `path` was built from; `pieces` differs while the lap is open. */
+  built: { pieces: EditorPiece[]; heading: number } | null
+  /** Coordinates are fractions of the photo: fitted to the frame when saved. */
+  inPhoto: boolean
 }
 
-export function emptyDoc(aspect = 4 / 3): EditorDoc {
-  return { handles: [], path: [], aspect, sensors: [], pitS: null }
+export function emptyDoc(aspect = 4 / 3, inPhoto = false): EditorDoc {
+  return { handles: [], path: [], aspect, sensors: [], pitS: null, pieces: [], heading: 0, built: null, inPhoto }
 }
+
+/** The path is the real track built from the sections in the list. */
+export const isLaid = (doc: EditorDoc) => doc.built !== null && doc.built.pieces === doc.pieces
 
 const dist = (a: Pt, b: Pt) => Math.hypot(b[0] - a[0], b[1] - a[1])
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v))
@@ -104,13 +116,95 @@ export function docFromPath(
 ): EditorDoc {
   if (path.length < 3) return emptyDoc(aspect)
   const handles = resample(path, HANDLE_COUNT)
-  return { handles, path: buildPath(handles), aspect, sensors, pitS }
+  return { ...emptyDoc(aspect), handles, path: buildPath(handles), sensors, pitS }
 }
 
 export { fromDisplay, toDisplay }
 
 export function docFromLayout(l: TrackLayout): EditorDoc {
-  return docFromPath(toDisplay(l.points, l.aspect), l.aspect, l.sensors, l.pit_s)
+  const path = toDisplay(l.points, l.aspect)
+  const doc = docFromPath(path, l.aspect, l.sensors, l.pit_s)
+  // Built from sections: keep the exact shape instead of the curve through the handles.
+  if (!l.pieces?.length) return doc
+  const built = { pieces: l.pieces, heading: l.pieces_heading ?? 0 }
+  return { ...doc, path, ...built, built: closure(l.pieces).closed ? built : null }
+}
+
+const PIECE_PATH_POINTS = 300
+
+/** Closed centre line of the sections, fitted to the frame; it begins with the first section. */
+function layPieces(pieces: EditorPiece[], heading: number) {
+  const { points, aspect } = normalise(buildTrack(pieces, heading).path)
+  return { path: toDisplay(points, aspect), aspect }
+}
+
+/** Where each section begins, in mm along the lap; the last entry is the lap length. */
+function beginnings(pieces: EditorPiece[]): number[] {
+  const out = [0]
+  for (const p of pieces) out.push(out[out.length - 1] + SHAPES[p.kind].mm)
+  return out
+}
+
+/** Carries a place on the old lap (mm) over to the same section of the new one. */
+function follow(from: EditorPiece[], to: EditorPiece[]) {
+  const a = beginnings(from)
+  const b = beginnings(to)
+  return (mm: number): number => {
+    let i = 0
+    while (i < from.length - 1 && a[i + 1] <= mm) i++
+    const f = (mm - a[i]) / (a[i + 1] - a[i])
+    const at = (j: number, part: number) => b[j] + part * (b[j + 1] - b[j])
+    const same = to.indexOf(from[i])
+    if (same >= 0) return at(same, f)
+    if (from.length === to.length) return at(i, f) // changed in place
+    for (let k = 1; k < from.length; k++) {
+      const before = i - k >= 0 ? to.indexOf(from[i - k]) : -1
+      if (before >= 0) return at(before, 1)
+      const after = i + k < from.length ? to.indexOf(from[i + k]) : -1
+      if (after >= 0) return at(after, 0)
+    }
+    return f * b[1]
+  }
+}
+
+const lanes = (pieces: EditorPiece[]) => pieces.filter((p) => p.kind === 'check_lane').length
+
+/**
+ * Set the track sections. A closed lap replaces the drawing: real proportions, fitted to the
+ * frame. The start line, Check Lanes and pit stay on their sections; for a new track the line
+ * goes to the start section, and Check Lanes to theirs whenever their number changes. An open
+ * lap leaves the drawing as it is.
+ */
+export function withPieces(doc: EditorDoc, pieces: EditorPiece[], heading = doc.heading): EditorDoc {
+  const next = { ...doc, pieces, heading }
+  if (!closure(pieces).closed) return next
+  const begin = beginnings(pieces)
+  const total = begin[pieces.length]
+  const middle = (i: number) => (begin[i] + begin[i + 1]) / 2
+  let startMm = middle(Math.max(0, pieces.findIndex((p) => p.kind === 'start')))
+  let { sensors, pitS } = doc
+  const old = doc.built
+  if (old) {
+    const oldTotal = beginnings(old.pieces)[old.pieces.length]
+    const start = nearestS(layPieces(old.pieces, old.heading).path, doc.path[0])
+    const move = follow(old.pieces, pieces)
+    startMm = move(start * oldTotal)
+    const carry = (s: number) => wrap((move(wrap(start + s) * oldTotal) - startMm) / total)
+    pitS = pitS === null ? null : carry(pitS)
+    sensors = sensors.map((x) => ({ ...x, s: carry(x.s) }))
+  }
+  if (lanes(pieces) !== (old ? lanes(old.pieces) : 0)) {
+    sensors = []
+    const places = pieces.flatMap((p, i) => (p.kind === 'check_lane' ? [wrap((middle(i) - startMm) / total)] : []))
+    for (const s of places.sort((a, b) => a - b).slice(0, 2)) {
+      if (sensorOk(sensors, sensors.length + 2, s)) sensors = [...sensors, { sensor: sensors.length + 2, s }]
+    }
+  }
+  const laid = layPieces(pieces, heading)
+  const path = resample(rotateStart(laid.path, startMm / total), PIECE_PATH_POINTS)
+  return {
+    ...next, handles: resample(path, HANDLE_COUNT), path, aspect: laid.aspect, sensors, pitS, built: { pieces, heading }, inPhoto: false,
+  }
 }
 
 /** Resize the drawing area: the drawing keeps its layout fractions (stretches with the frame). */
@@ -118,7 +212,7 @@ export function setAspect(doc: EditorDoc, aspect: number): EditorDoc {
   if (doc.path.length === 0) return { ...doc, aspect }
   const k = aspect / doc.aspect
   const sc = (pts: Pt[]): Pt[] => pts.map(([x, y]) => [x * k, y])
-  return reattach({ ...doc, handles: sc(doc.handles), aspect }, sc(doc.path), anchors(doc))
+  return reattach({ ...doc, handles: sc(doc.handles), aspect, built: null }, sc(doc.path), anchors(doc))
 }
 
 /**
@@ -130,7 +224,7 @@ export function docFromStroke(raw: Pt[], aspect: number, prev?: EditorDoc): Edit
   const pts: Pt[] = []
   for (const p of raw) if (pts.length === 0 || dist(pts[pts.length - 1], p) > 0.002) pts.push(p)
   if (pts.length < 8 || cumulative(pts)[pts.length] < 0.4) return null
-  const doc = docFromPath(smooth(resample(pts, 64), 2), aspect)
+  const doc = { ...docFromPath(smooth(resample(pts, 64), 2), aspect), inPhoto: prev?.inPhoto ?? false }
   if (prev && prev.path.length > 0) return reattach(doc, doc.path, anchors(prev))
   return doc
 }
@@ -141,7 +235,7 @@ export function withHandles(doc: EditorDoc, handles: Pt[]): EditorDoc {
   const a = anchors(doc)
   let path = buildPath(handles)
   path = rotateStart(path, nearestS(path, doc.path[0]))
-  return reattach({ ...doc, handles }, path, a)
+  return reattach({ ...doc, handles, pieces: [], built: null }, path, a) // no longer the shape of the sections
 }
 
 export function moveHandle(doc: EditorDoc, i: number, p: Pt): EditorDoc {
@@ -204,7 +298,9 @@ export function moveStart(doc: EditorDoc, p: Pt): EditorDoc {
 export function reverseDoc(doc: EditorDoc): EditorDoc {
   if (doc.path.length === 0) return doc
   const a = anchors(doc)
-  return reattach({ ...doc, handles: doc.handles.slice().reverse() }, reverse(doc.path), a)
+  const turned = reversePieces(doc.pieces, doc.heading)
+  const built = isLaid(doc) ? turned : doc.built && reversePieces(doc.built.pieces, doc.built.heading)
+  return reattach({ ...doc, handles: doc.handles.slice().reverse(), ...turned, built }, reverse(doc.path), a)
 }
 
 const sensorOk = (sensors: LayoutSensor[], sensor: number, s: number) =>
@@ -256,10 +352,10 @@ export function validateDoc(doc: EditorDoc, name: string): 'name' | 'path' | nul
 }
 
 /**
- * Document -> layout to save. With `fit` (photo drafts, image-fraction coordinates) the
- * drawing is fitted to its own bounding box, proportions kept through `aspect`.
+ * Document -> layout to save. Photo drafts (image-fraction coordinates) are fitted to their
+ * own bounding box, proportions kept through `aspect`.
  */
-export function toLayout(doc: EditorDoc, name: string, source: TrackLayout['source'], fit: boolean): TrackLayout {
+export function toLayout(doc: EditorDoc, name: string, source: TrackLayout['source'], fit = doc.inPhoto): TrackLayout {
   let points: Pt[]
   let aspect = doc.aspect
   if (fit && doc.path.length > 0) {
@@ -277,6 +373,8 @@ export function toLayout(doc: EditorDoc, name: string, source: TrackLayout['sour
     sensors: doc.sensors,
     pit_s: doc.pitS,
     source,
+    pieces: isLaid(doc) ? toStored(doc.pieces) : [],
+    pieces_heading: doc.heading,
     updated_at: new Date().toISOString(),
   }
 }

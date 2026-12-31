@@ -45,7 +45,7 @@ class AppConfig(BaseSettings):
     openai_model: str = "gpt-5.4-mini"
     openai_vision_model: str = "gpt-5.4"
     # Reasoning effort of the photo-to-map call (the commentary call always uses "none").
-    openai_vision_reasoning: Literal["none", "minimal", "low", "medium", "high"] = "low"
+    openai_vision_reasoning: Literal["none", "minimal", "low", "medium", "high"] = "medium"
 
     track_mode: TrackMode = "simulator"
     track_address: str | None = None

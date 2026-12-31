@@ -11,6 +11,19 @@ export function fitSize(w: number, h: number, max = MAX_SIDE): { width: number; 
   return { width: Math.max(1, Math.round(w * k)), height: Math.max(1, Math.round(h * k)) }
 }
 
+/**
+ * Size for the photo of a track: as large as the vision model looks at it (2576 px and 4784
+ * tiles of 28 px), so the joints between the track sections stay visible.
+ */
+export function fitTrackPhoto(w: number, h: number): { width: number; height: number } {
+  let max = Math.min(2576, Math.max(w, h))
+  for (;;) {
+    const size = fitSize(w, h, max)
+    if (Math.ceil(size.width / 28) * Math.ceil(size.height / 28) <= 4784) return size
+    max -= 4
+  }
+}
+
 /** Decoded size of a base64 payload in bytes. */
 export function base64Bytes(b64: string): number {
   const pad = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0
@@ -55,13 +68,13 @@ function loadImage(file: Blob): Promise<HTMLImageElement> {
 /** Downscale to <= 1600 px (longest side) and re-encode as JPEG under 8 MB (defaults). */
 export async function prepareImage(
   file: Blob,
-  opts: { maxSide?: number; maxBytes?: number } = {},
+  opts: { maxSide?: number; maxBytes?: number; fit?: typeof fitTrackPhoto } = {},
 ): Promise<PreparedPhoto> {
   const maxSide = opts.maxSide ?? MAX_SIDE
   const maxBytes = opts.maxBytes ?? MAX_BYTES
   if (!file.type.startsWith('image/')) throw new PhotoError('invalid_image')
   const img = await loadImage(file)
-  const { width, height } = fitSize(img.naturalWidth, img.naturalHeight, maxSide)
+  const { width, height } = (opts.fit ?? ((w, h) => fitSize(w, h, maxSide)))(img.naturalWidth, img.naturalHeight)
   const canvas = document.createElement('canvas')
   canvas.width = width
   canvas.height = height

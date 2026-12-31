@@ -168,6 +168,33 @@ export interface LayoutSensor {
 }
 
 /** points: closed centre line in driving order, normalised 0..1, points[0] = start/finish. */
+// Carrera Digital 124/132 track sections; dimensions in lib/trackPieces.ts.
+export type PieceKind =
+  | 'straight'
+  | 'straight_third'
+  | 'straight_quarter'
+  | 'start'
+  | 'check_lane'
+  | 'lane_change'
+  | 'crossing'
+  | 'curve_1_60'
+  | 'curve_1_30'
+  | 'curve_2_30'
+  | 'curve_3_30'
+  | 'curve_4_15'
+
+export interface TrackPiece {
+  kind: PieceKind
+  turn: 'left' | 'right' | null // curves only, in driving direction
+}
+
+/** A section found in a photo; x and y are fractions of the image. */
+export interface DetectedPiece extends TrackPiece {
+  x: number
+  y: number
+  sure?: boolean // false: inferred or guessed by the model
+}
+
 export interface TrackLayout {
   name: string
   points: [number, number][]
@@ -175,12 +202,15 @@ export interface TrackLayout {
   sensors: LayoutSensor[]
   pit_s: number | null
   source: 'drawn' | 'photo'
+  pieces?: TrackPiece[] // the sections `points` was built from; empty = drawn by hand
+  pieces_heading?: number
   updated_at: string
 }
 
 export interface LayoutDraft {
   layout: TrackLayout
   notes: string
+  pieces?: DetectedPiece[]
 }
 
 export interface BestLapRecord {

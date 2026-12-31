@@ -23,7 +23,7 @@ from app.service import RaceController, TrackFactory
 from app.track.base import TrackConnectionError
 from tests.test_commentary_fakes import FakeTTS
 from tests.test_service import FakeTrack, make_config
-from tests.test_vision import fake_client, make_png, reply
+from tests.test_vision import fake_client, make_png, pixels, reply
 
 SECRET_EL = "el-secret-value-123"
 SECRET_ANT = "ant-secret-value-456"
@@ -678,6 +678,18 @@ def test_layout_put_rejects_bad_geometry(make_client, mutate) -> None:
     assert client.get("/api/layouts").json() == {"layouts": []}
 
 
+def test_layout_keeps_its_track_pieces(make_client) -> None:
+    client = make_client()
+    pieces = [{"kind": "start", "turn": None}, {"kind": "curve_1_60", "turn": "left"}]
+    body = layout_body(pieces=pieces, pieces_heading=90)
+    assert client.put("/api/layouts/main", json=body).status_code == 200
+    saved = client.get("/api/layouts/main").json()
+    assert (saved["pieces"], saved["pieces_heading"]) == (pieces, 90)
+    for bad in ({"kind": "curve_1_60"}, {"kind": "straight", "turn": "left"}, {"kind": "loop"}):
+        response = client.put("/api/layouts/main", json=layout_body(pieces=[bad]))
+        assert (response.status_code, response.json()["code"]) == (422, "invalid_request")
+
+
 def test_layout_put_schema_errors_are_invalid_request(make_client) -> None:
     response = make_client().put("/api/layouts/main", json=layout_body(points=[[0, 0]]))
     assert (response.status_code, response.json()["code"]) == (422, "invalid_request")
@@ -695,7 +707,9 @@ def photo_request(data: bytes | None = None, **overrides: Any) -> dict[str, Any]
 
 
 def test_from_photo_returns_an_unsaved_draft(make_client) -> None:
-    client = make_client(vision_client=fake_client(reply(notes="direction guessed")))
+    client = make_client(
+        vision_client=fake_client(reply(points=pixels(), notes="direction guessed"))
+    )
     response = client.post("/api/layouts/from-photo", json=photo_request())
     assert response.status_code == 200
     draft = response.json()

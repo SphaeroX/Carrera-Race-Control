@@ -1,7 +1,7 @@
 import { useId, useState, type ChangeEvent } from 'react'
 import { useT } from '../../i18n/useT'
 import { api } from '../../lib/api'
-import { prepareImage, type PreparedPhoto } from '../../lib/photo'
+import { fitTrackPhoto, prepareImage, type PreparedPhoto } from '../../lib/photo'
 import { photoErrorMessage } from '../../lib/trackErrors'
 import type { Language, LayoutDraft } from '../../lib/types'
 
@@ -27,7 +27,7 @@ export function PhotoImport({ name, language, onDraft }: Props) {
     setError(null)
     try {
       setPhase('preparing')
-      const photo = await prepareImage(file)
+      const photo = await prepareImage(file, { fit: fitTrackPhoto })
       setPhase('analysing')
       const draft = await api.layoutFromPhoto({
         image_base64: photo.base64,
@@ -51,6 +51,7 @@ export function PhotoImport({ name, language, onDraft }: Props) {
       <p data-testid="photo-notice" className="rounded-md border border-amber/50 bg-amber/10 p-3 text-sm text-amber">
         {t('editor.photo_notice')}
       </p>
+      <p className="text-sm text-dim">{t('editor.photo_tip')}</p>
       <label
         className={`inline-flex min-h-12 cursor-pointer items-center justify-center rounded-md bg-signal px-4 py-3 font-bold uppercase tracking-wide text-white ${
           phase !== 'idle' ? 'pointer-events-none opacity-50' : ''

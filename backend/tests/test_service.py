@@ -1264,7 +1264,7 @@ def test_invalid_sim_check_lanes_are_rejected(tmp_path: Path) -> None:
 async def test_second_concurrent_photo_conversion_gets_photo_busy(tmp_path: Path) -> None:
     from types import SimpleNamespace
 
-    from tests.test_vision import FakeMessages, b64, make_png, reply
+    from tests.test_vision import FakeMessages, b64, make_png, pixels, reply
 
     release = asyncio.Event()
 
@@ -1273,7 +1273,7 @@ async def test_second_concurrent_photo_conversion_gets_photo_busy(tmp_path: Path
             await release.wait()
             return await super().create(**kwargs)
 
-    client = SimpleNamespace(messages=Slow(reply()))
+    client = SimpleNamespace(messages=Slow(reply(points=pixels())))
     ctl = make_controller(tmp_path, vision_client=client)
     first = asyncio.create_task(ctl.layout_from_photo(b64(make_png()), "n", "en"))
     await asyncio.sleep(0.05)
@@ -1289,14 +1289,14 @@ async def test_second_concurrent_photo_conversion_gets_photo_busy(tmp_path: Path
 async def test_photo_openai_without_key_falls_back_to_anthropic_and_says_so(
     tmp_path: Path,
 ) -> None:
-    from tests.test_vision import b64, fake_client, make_png, reply
+    from tests.test_vision import b64, fake_client, make_png, pixels, reply
 
     config = make_config(tmp_path, anthropic_api_key="a")
     ctl = RaceController(
         config,
         RaceStore(":memory:"),
         tts=FakeTTS(available=False),
-        vision_client=fake_client(reply(notes="hidden bend")),
+        vision_client=fake_client(reply(points=pixels(), notes="hidden bend")),
     )
     settings = ctl.settings.model_copy(deep=True)
     settings.commentary.llm_provider = "openai"

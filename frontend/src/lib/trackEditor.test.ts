@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { cumulative, nearestS, pointAt, type Pt } from './geometry'
+import type { EditorPiece } from './trackPieces'
 import { base64Bytes, fitSize } from './photo'
 import {
   addSensor,
@@ -22,7 +23,11 @@ import {
   removeHandle,
   replace,
   reverseDoc,
+  docFromLayout,
+  isLaid,
+  setPit,
   toLayout,
+  withPieces,
   undo,
   validateDoc,
 } from './trackEditor'
@@ -193,5 +198,49 @@ describe('photo helpers', () => {
   it('measures base64 payloads', () => {
     expect(base64Bytes('QUJD')).toBe(3)
     expect(base64Bytes('QUI=')).toBe(2)
+  })
+})
+
+describe('track sections in the document', () => {
+  const p = (kind: EditorPiece['kind'], turn: EditorPiece['turn'] = null): EditorPiece => ({ kind, turn })
+  const bend = () => [1, 2, 3].map(() => p('curve_1_60', 'right'))
+  const lap = () => [p('start'), p('check_lane'), p('straight'), ...bend(), p('straight'), p('check_lane'), p('straight'), ...bend()]
+  const place = (d: ReturnType<typeof emptyDoc>, s: number) => pointAt(d.path, s)
+  const near = (a: Pt, b: Pt) => expect(Math.hypot(a[0] - b[0], a[1] - b[1])).toBeLessThan(0.03)
+
+  it('survive saving and loading', () => {
+    const doc = withPieces(emptyDoc(), lap(), 90)
+    const again = docFromLayout(toLayout(doc, 'x', 'photo'))
+    expect(isLaid(again)).toBe(true)
+    expect(again.pieces).toEqual(doc.pieces)
+    expect(again.heading).toBe(90)
+  })
+
+  it('keep the numbers of the Check Lanes after reversing and rotating', () => {
+    const doc = reverseDoc(withPieces(emptyDoc(), lap()))
+    const turned = withPieces(doc, doc.pieces, doc.heading + 90)
+    expect(turned.sensors.map((x) => x.sensor)).toEqual([2, 3])
+    turned.sensors.forEach((x, i) => expect(x.s).toBeCloseTo(doc.sensors[i].s, 2))
+  })
+
+  it('drop the Check Lanes with their sections', () => {
+    const doc = withPieces(emptyDoc(), lap())
+    expect(doc.sensors).toHaveLength(2)
+    expect(withPieces(doc, doc.pieces.map((x) => (x.kind === 'check_lane' ? p('straight') : x))).sensors).toEqual([])
+  })
+
+  it('keep a moved start line and the pit in place, also across an open lap', () => {
+    let doc = setPit(withPieces(emptyDoc(), lap()), true)
+    const pit = place(doc, doc.pitS!)
+    doc = moveStart(doc, pointAt(doc.path, 0.4))
+    const start = doc.path[0]
+    const same = withPieces(doc, doc.pieces.slice())
+    near(same.path[0], start)
+    near(place(same, same.pitS!), pit)
+    const open = withPieces(doc, doc.pieces.filter((_, i) => i !== 2))
+    expect(isLaid(open)).toBe(false)
+    const closed = withPieces(open, [...open.pieces.slice(0, 2), p('straight'), ...open.pieces.slice(2)])
+    near(closed.path[0], start)
+    near(place(closed, closed.pitS!), pit)
   })
 })

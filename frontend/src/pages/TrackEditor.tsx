@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { LayoutPicker } from '../components/track/LayoutPicker'
 import { PhotoImport } from '../components/track/PhotoImport'
+import { PieceEditor } from '../components/track/PieceEditor'
+import { PiecePhoto, PieceView } from '../components/track/PieceView'
 import { TrackCanvas, type CanvasMode } from '../components/track/TrackCanvas'
 import { useT } from '../i18n/useT'
 import { api, ApiError } from '../lib/api'
@@ -8,6 +10,7 @@ import { guarded } from '../lib/errors'
 import type { Pt } from '../lib/geometry'
 import type { PreparedPhoto } from '../lib/photo'
 import { saveSettings } from '../lib/settingsSave'
+import { closeLap, fixMirrored, fromDetected, photoHeading, type EditorPiece } from '../lib/trackPieces'
 import { useStore } from '../lib/store'
 import { useUnsavedGuard } from '../lib/useUnsavedGuard'
 import {
@@ -19,6 +22,7 @@ import {
   emptyDoc,
   insertAfter,
   insertHandle,
+  isLaid,
   moveHandle,
   movePit,
   moveSensor,
@@ -34,6 +38,7 @@ import {
   toLayout,
   undo,
   validateDoc,
+  withPieces,
   type EditorDoc,
   type History,
 } from '../lib/trackEditor'
@@ -66,11 +71,9 @@ function LayoutEditor({ name }: { name: string }) {
   const [hist, setHist] = useState<History | null>(null)
   const [saved, setSaved] = useState<EditorDoc | null>(null)
   const [source, setSource] = useState<TrackLayout['source']>('drawn')
-  const [method, setMethod] = useState<'draw' | 'edit' | 'photo'>('draw')
+  const [method, setMethod] = useState<'draw' | 'edit' | 'pieces' | 'photo'>('draw')
   const [selected, setSelected] = useState<number | null>(null)
-  const [bg, setBg] = useState<string | null>(null)
-  // A photo draft is in image-fraction coordinates until saved, whether or not the photo is shown.
-  const [pendingPhotoFit, setPendingPhotoFit] = useState(false)
+  const [bg, setBg] = useState<{ url: string; aspect: number } | null>(null)
   const [notes, setNotes] = useState<string | null>(null)
   const [status, setStatus] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
   const [saving, setSaving] = useState(false)
@@ -85,7 +88,7 @@ function LayoutEditor({ name }: { name: string }) {
       setSaved(doc)
       if (l) setSource(l.source)
       setIsSaved(!!l)
-      setMethod(doc.path.length > 0 ? 'edit' : 'draw')
+      setMethod(isLaid(doc) ? 'pieces' : doc.path.length > 0 ? 'edit' : 'draw')
     }
     api.layout(name).then(
       (l) => start(docFromLayout(l), l),
@@ -110,8 +113,15 @@ function LayoutEditor({ name }: { name: string }) {
   }, [])
   const live = useCallback((fn: (d: EditorDoc) => EditorDoc) => edit(fn, { push: false }), [edit])
   const begin = useCallback(() => setHist((h) => (h ? checkpoint(h) : h)), [])
-  const doUndo = useCallback(() => setHist((h) => (h ? undo(h) : h)), [])
-  const doRedo = useCallback(() => setHist((h) => (h ? redo(h) : h)), [])
+  // Points and sections may be renumbered: a kept selection would mean another one.
+  const doUndo = useCallback(() => {
+    setHist((h) => (h ? undo(h) : h))
+    setSelected(null)
+  }, [])
+  const doRedo = useCallback(() => {
+    setHist((h) => (h ? redo(h) : h))
+    setSelected(null)
+  }, [])
 
   // Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) outside text fields.
   useEffect(() => {
@@ -135,6 +145,12 @@ function LayoutEditor({ name }: { name: string }) {
 
   const canvasMode: CanvasMode = method === 'draw' ? 'draw' : 'edit'
   const hasPath = doc.path.length > 2
+  const laid = isLaid(doc)
+  const choose = (m: typeof method) => {
+    setMethod(m)
+    setSelected(null) // a control point in one mode, a section in the other
+  }
+  const setPieces = (pieces: EditorPiece[], heading?: number) => edit((d) => withPieces(d, pieces, heading))
 
   const onStroke = (pts: Pt[]) => {
     const next = docFromStroke(pts, doc.aspect, doc)
@@ -143,20 +159,22 @@ function LayoutEditor({ name }: { name: string }) {
       return
     }
     edit(() => next)
-    setPendingPhotoFit(false)
     setSelected(null)
     setMethod('edit')
   }
 
   const onDraft = (draft: LayoutDraft, photo: PreparedPhoto) => {
-    const next = docFromLayout(draft.layout)
+    const traced: EditorDoc = { ...docFromLayout(draft.layout), inPhoto: true }
+    const found = fixMirrored(fromDetected(draft.pieces ?? [], draft.layout.aspect))
+    // Build the real track from its sections; without a closed lap the traced line stays.
+    const pieces = closeLap(found) ?? found
+    const next = withPieces(traced, pieces, photoHeading(pieces))
     edit(() => next)
-    setBg(photo.dataUrl)
-    setPendingPhotoFit(true)
+    setBg({ url: photo.dataUrl, aspect: draft.layout.aspect })
     setNotes(draft.notes)
     setSource('photo')
     setSelected(null)
-    setMethod('edit')
+    setMethod(pieces.length > 2 ? 'pieces' : 'edit')
   }
 
   const save = async () => {
@@ -165,9 +183,16 @@ function LayoutEditor({ name }: { name: string }) {
       setStatus({ kind: 'error', text: t(problem === 'name' ? 'editor.invalid_name' : 'editor.invalid_path') })
       return
     }
+    if (doc.pieces.length > 0 && !laid) {
+      if (method === 'pieces') {
+        setStatus({ kind: 'error', text: t('pieces.save_open') })
+        return
+      }
+      if (!window.confirm(t('pieces.drop_confirm'))) return
+    }
     setSaving(true)
-    const fit = pendingPhotoFit
-    const res = await guarded(() => api.saveLayout(toLayout(doc, name, source, fit)))
+    const fit = doc.inPhoto
+    const res = await guarded(() => api.saveLayout(toLayout(doc, name, source)))
     setSaving(false)
     if (!res) return
     // A photo draft is re-fitted to the frame on save: reload from the stored result.
@@ -178,7 +203,6 @@ function LayoutEditor({ name }: { name: string }) {
       setBg(null)
       setNotes(null)
     }
-    setPendingPhotoFit(false)
     setIsSaved(true)
     setStatus({ kind: 'ok', text: t('editor.saved') })
   }
@@ -233,30 +257,44 @@ function LayoutEditor({ name }: { name: string }) {
       )}
 
       <div role="group" aria-label={t('editor.method')} className="flex gap-2">
-        <button type="button" aria-pressed={method === 'draw'} className={tab(method === 'draw')} onClick={() => setMethod('draw')}>
+        <button type="button" aria-pressed={method === 'draw'} className={tab(method === 'draw')} onClick={() => choose('draw')}>
           {t('editor.method_draw')}
         </button>
         <button
           type="button"
           aria-pressed={method === 'edit'}
           className={tab(method === 'edit')}
-          onClick={() => setMethod('edit')}
+          onClick={() => choose('edit')}
           disabled={!hasPath}
         >
           {t('editor.method_edit')}
         </button>
-        <button type="button" aria-pressed={method === 'photo'} className={tab(method === 'photo')} onClick={() => setMethod('photo')}>
+        <button type="button" aria-pressed={method === 'pieces'} className={tab(method === 'pieces')} onClick={() => choose('pieces')}>
+          {t('editor.method_pieces')}
+        </button>
+        <button type="button" aria-pressed={method === 'photo'} className={tab(method === 'photo')} onClick={() => choose('photo')}>
           {t('editor.method_photo')}
         </button>
       </div>
 
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_21rem]">
         <div className="flex flex-col gap-2">
-          <p className="text-sm text-dim">{method === 'draw' ? t('editor.draw_hint') : t('editor.edit_hint')}</p>
-          <TrackCanvas
+          <p className="text-sm text-dim">
+            {method === 'draw' ? t('editor.draw_hint') : method === 'pieces' ? t('pieces.intro') : t('editor.edit_hint')}
+            {method === 'edit' && doc.pieces.length > 0 && ` ${t('pieces.edit_note')}`}
+          </p>
+          {method === 'pieces' && (
+            <>
+              <PieceView pieces={doc.pieces} heading={doc.heading} selected={selected} onSelect={setSelected} />
+              {bg && doc.pieces.some((p) => p.at) && (
+                <PiecePhoto url={bg.url} aspect={bg.aspect} pieces={doc.pieces} selected={selected} onSelect={setSelected} />
+              )}
+            </>
+          )}
+          {method !== 'pieces' && <TrackCanvas
             doc={doc}
             mode={canvasMode}
-            bg={bg}
+            bg={bg && doc.inPhoto ? bg.url : null}
             selected={selected}
             onSelect={setSelected}
             onStroke={onStroke}
@@ -274,11 +312,15 @@ function LayoutEditor({ name }: { name: string }) {
               live((d) => removeHandle(d, i))
               setSelected(null)
             }}
-          />
+          />}
         </div>
 
         <aside className="flex flex-col gap-4">
           {method === 'photo' && <PhotoImport name={name} language={language} onDraft={onDraft} />}
+
+          {method === 'pieces' && (
+            <PieceEditor pieces={doc.pieces} heading={doc.heading} selected={selected} onSelect={setSelected} onChange={setPieces} />
+          )}
 
           {notes && (
             <p data-testid="photo-notes" className="rounded-md border border-line bg-panel p-3 text-sm">
@@ -287,8 +329,8 @@ function LayoutEditor({ name }: { name: string }) {
           )}
           {bg && (
             <div className="flex flex-col gap-2 rounded-md border border-line bg-panel p-3 text-sm">
-              <p>{t('editor.photo_loaded')}</p>
-              <p className="text-dim">{t('editor.photo_bg_note')}</p>
+              <p>{t(doc.pieces.length > 0 ? 'pieces.photo_loaded' : 'editor.photo_loaded')}</p>
+              {doc.inPhoto && <p className="text-dim">{t('editor.photo_bg_note')}</p>}
               <button type="button" className={btn} onClick={() => setBg(null)}>
                 {t('editor.photo_bg_remove')}
               </button>
@@ -333,7 +375,7 @@ function LayoutEditor({ name }: { name: string }) {
               <select
                 className="min-h-11 rounded-md border border-line bg-panel-2 px-2 text-base normal-case tracking-normal text-ink"
                 value={ASPECTS.find((a) => Math.abs(a.value - doc.aspect) < 0.01)?.label ?? 'custom'}
-                disabled={bg !== null || pendingPhotoFit}
+                disabled={doc.inPhoto || laid}
                 onChange={(e) => {
                   const a = ASPECTS.find((x) => x.label === e.target.value)
                   if (a) edit((d) => setAspect(d, a.value))
@@ -351,7 +393,10 @@ function LayoutEditor({ name }: { name: string }) {
             </label>
 
             <div>
-              <button type="button" className={btn} disabled={!hasPath} onClick={() => edit(reverseDoc)}>
+              <button type="button" className={btn} disabled={!hasPath} onClick={() => {
+                edit(reverseDoc)
+                setSelected(null)
+              }}>
                 ⇄ {t('editor.reverse')}
               </button>
               <p className="mt-1 text-xs text-dim">{t('editor.direction_hint')}</p>
@@ -383,8 +428,7 @@ function LayoutEditor({ name }: { name: string }) {
             </button>
 
             <button type="button" className={`${btn} text-signal`} onClick={() => {
-              edit((d) => ({ ...emptyDoc(d.aspect) }))
-              setPendingPhotoFit(false)
+              edit((d) => emptyDoc(d.aspect, d.inPhoto))
               setSelected(null)
               setMethod('draw')
             }}>

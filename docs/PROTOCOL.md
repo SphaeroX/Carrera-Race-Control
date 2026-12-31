@@ -96,7 +96,7 @@ RaceDetail = Omit<RaceSummary, "laps"> & {   // `laps` is the lap list here, not
 | `record_not_found` | 404 | `DELETE /api/records/{layout}` for a layout without a record |
 | `audio_not_found` | 404 | no audio for that commentary line |
 | `layout_not_found` | 404 | unknown layout name (`GET` / `DELETE /api/layouts/{name}`) |
-| `llm_unavailable` | 503 | `POST /api/layouts/from-photo` / `POST /api/event/transcribe`: no key for the selected provider, the key / vision model was rejected (HTTP 401, 403, 404), or the provider is unreachable, slow (45 s timeout), throttling (429) or failing (5xx): not the photo's fault, try again later |
+| `llm_unavailable` | 503 | `POST /api/layouts/from-photo` / `POST /api/event/transcribe`: no key for the selected provider, the key / vision model was rejected (HTTP 401, 403, 404), or the provider is unreachable, slow (240 s timeout), throttling (429) or failing (5xx): not the photo's fault, try again later |
 | `photo_unrecognised` | 422 | `from-photo`: no closed track found, unusable or too coarse reply, or the API rejected the request (other 4xx) |
 | `photo_busy` | 429 | `from-photo`: another photo conversion is already running (one at a time); retry shortly |
 | `image_too_large` | 413 | `from-photo`: image larger than 8 MB (decoded); driver photo larger than 2 MB; logo larger than 512 KB |
@@ -196,6 +196,19 @@ fraction `s` along the lap (sensors, `pit_s`, `TrackPosition`) is measured by pa
 length in display space: the points scaled to `(x * aspect, y)`. Frontend code must
 scale the points first and then use the geometry helpers on the scaled points.
 
+### Track pieces
+
+`TrackLayout.pieces` lists the Carrera Digital 124/132 sections the map was built from, in
+driving order (`{kind, turn}`; `turn` only for curves), and `pieces_heading` the direction of
+the first one in degrees. Empty = drawn by hand. The backend only stores them; `points` stays
+the map everything else uses. Dimensions, laying and closing the lap are in
+`frontend/src/lib/trackPieces.ts`: straights 345, 115 and 86.25 mm, track width 198 mm, curve
+radius *n* has an inner radius of *n* track widths. Lane change curves count as radius 1/60°.
+
+A photo draft carries `pieces` with their centres in the photo (`x`, `y` as image fractions)
+and `sure`. The editor corrects misread, missed or doubled sections until the lap closes
+(`closeLap`), marks what it changed, and shows the same numbers in the photo and on the track.
+
 ### Live position estimate
 
 Every car has `last_crossing` (sensor + race time) and `segment_estimates` (learned
@@ -222,7 +235,7 @@ crossing (`total_time_ms`) and the next declared sensor, or a full lap.
 Anthropic with `ANTHROPIC_VISION_MODEL`, or OpenAI with `OPENAI_VISION_MODEL` when its key is
 configured; if OpenAI is selected without its key, Anthropic is used when its key exists and
 the draft `notes` say so, otherwise `llm_unavailable` names OpenAI),
-which returns the centre line in driving order. Providers may retain API inputs for a limited
+which returns the centre line and the track sections in driving order. Providers may retain API inputs for a limited
 period for abuse monitoring (OpenAI about 30 days, unless zero data retention applies); the UI
 notice says so. Errors: `llm_unavailable` (no key or
 disabled), `image_too_large` (> 8 MB decoded), `invalid_image`, `photo_unrecognised`

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { ApiError } from '../lib/api'
 import { useStore } from '../lib/store'
+import { buildTrack, type EditorPiece } from '../lib/trackPieces'
 import type { LayoutDraft, TrackLayout } from '../lib/types'
 import { settingsResponse } from '../test/fixtures'
 import { TrackEditor } from './TrackEditor'
@@ -146,6 +147,76 @@ describe('TrackEditor', () => {
     expect(saved.source).toBe('photo')
     expect(Math.max(...saved.points.map((p) => p[0]))).toBeCloseTo(1, 5)
     expect(Math.min(...saved.points.map((p) => p[1]))).toBeCloseTo(0, 5)
+  })
+
+  const rails = (kinds: [string, 'left' | 'right' | null][]) => {
+    const list = kinds.map(([kind, turn]) => ({ kind, turn }) as EditorPiece)
+    const { mids } = buildTrack(list)
+    const min = (k: 0 | 1) => Math.min(...mids.map((m) => m[k]))
+    return list.map((p, i) => ({ ...p, x: 0.1 + (mids[i][0] - min(0)) / 4000, y: 0.2 + (mids[i][1] - min(1)) / 4000, sure: true }))
+  }
+  const oval = () =>
+    rails([
+      ['start', null], ['straight', null], ['straight', null], ['curve_1_60', 'right'], ['curve_1_60', 'right'], ['curve_1_60', 'right'],
+      ['straight', null], ['straight', null], ['check_lane', null], ['curve_1_60', 'right'], ['curve_1_60', 'right'], ['curve_1_60', 'right'],
+    ])
+  const importPhoto = async (pieces: LayoutDraft['pieces']) => {
+    mocks.prepareImage.mockResolvedValue({ base64: 'QUJD', dataUrl: 'data:image/jpeg;base64,QUJD', width: 10, height: 10 })
+    mocks.layoutFromPhoto.mockResolvedValue({ layout: layoutOf({ source: 'photo', aspect: 1 }), notes: '', pieces })
+    mocks.saveLayout.mockImplementation(async (l: TrackLayout) => l)
+    render(<TrackEditor layout="Photo" />)
+    await screen.findByTestId('track-canvas')
+    fireEvent.click(screen.getByRole('button', { name: 'From a photo' }))
+    fireEvent.change(screen.getByTestId('photo-input'), { target: { files: [new File(['x'], 't.jpg', { type: 'image/jpeg' })] } })
+    await screen.findByTestId('piece-view')
+  }
+
+  it('rebuilds the real track from the pieces in a photo, adding a missed one', async () => {
+    await importPhoto(oval().filter((_, i) => i !== 4))
+    expect(screen.getByTestId('piece-status')).toHaveTextContent('The lap closes: 12 pieces, 3.9 m.')
+    expect(screen.getByText(/Changed or added to make the track fit \(yellow\): 1/)).toBeInTheDocument()
+    expect(screen.getByTestId('piece-photo')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Save layout' }))
+    await waitFor(() => expect(mocks.saveLayout).toHaveBeenCalled())
+    const saved = mocks.saveLayout.mock.calls[0][0] as TrackLayout
+    expect(saved.pieces).toHaveLength(12)
+    expect(saved.pieces![0]).toEqual({ kind: 'start', turn: null })
+    // 3 straights and two half circles of 297 mm radius: true proportions.
+    expect(saved.aspect).toBeCloseTo((3 * 345 + 594) / 594, 1)
+    // The check lane section is sensor 2: 8 sections of the lap after the middle of the start.
+    expect(saved.sensors).toEqual([{ sensor: 2, s: expect.closeTo((7 * 345 + 297 * Math.PI) / (6 * 345 + 594 * Math.PI) - 345 / (6 * 345 + 594 * Math.PI) * 2, 3) }])
+  })
+
+  it('lets the user correct the pieces by hand', async () => {
+    mocks.layout.mockResolvedValue(layoutOf({ pieces: oval().map(({ kind, turn }) => ({ kind, turn })) }))
+    render(<TrackEditor layout="Home" />)
+    await screen.findByTestId('piece-view')
+    fireEvent.click(screen.getByTestId('piece-1'))
+    fireEvent.click(screen.getByRole('button', { name: /Remove piece/ }))
+    expect(screen.getByTestId('piece-status')).toHaveTextContent('35 cm gap')
+    expect(screen.getByTestId('piece-gap')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Save layout' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('does not close yet')
+    expect(mocks.saveLayout).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    fireEvent.click(screen.getByTestId('piece-3'))
+    fireEvent.change(screen.getByLabelText('Type'), { target: { value: 'curve_2_30' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Close the lap automatically' }))
+    expect(screen.getByTestId('piece-status')).toHaveTextContent('The lap closes')
+  })
+
+  it('keeps the traced line when the pieces make no lap', async () => {
+    await importPhoto(rails(Array.from({ length: 12 }, () => ['straight', null])))
+    expect(screen.getByTestId('piece-status')).toHaveTextContent('does not close')
+    fireEvent.click(screen.getByRole('button', { name: 'Control points' }))
+    expect(screen.getByText(/free drawing without pieces/)).toBeInTheDocument()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Save layout' }))
+    expect(mocks.saveLayout).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Save layout' }))
+    await waitFor(() => expect(mocks.saveLayout).toHaveBeenCalled())
+    confirm.mockRestore()
+    expect((mocks.saveLayout.mock.calls[0][0] as TrackLayout).pieces).toEqual([])
   })
 
   it('still fits a photo draft to the frame after hiding the photo', async () => {

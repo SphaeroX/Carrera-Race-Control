@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 def utcnow() -> datetime:
@@ -560,6 +560,43 @@ class LayoutSensor(BaseModel):
     s: float = Field(gt=0, lt=1)  # fraction of the lap from the start/finish line
 
 
+PieceKind = Literal[
+    "straight",
+    "straight_third",
+    "straight_quarter",
+    "start",  # Control Unit / connecting section with the start line
+    "check_lane",
+    "lane_change",  # any straight lane changer
+    "crossing",
+    "curve_1_60",
+    "curve_1_30",
+    "curve_2_30",
+    "curve_3_30",
+    "curve_4_15",
+]
+
+
+class TrackPiece(BaseModel):
+    """One Carrera Digital 124/132 track section. The geometry (mm) lives in the frontend."""
+
+    kind: PieceKind
+    turn: Literal["left", "right"] | None = None  # curves only, seen in driving direction
+
+    @model_validator(mode="after")
+    def _turn_matches_kind(self) -> TrackPiece:
+        if self.kind.startswith("curve_") != (self.turn is not None):
+            raise ValueError("curves need a turn, other pieces have none")
+        return self
+
+
+class DetectedPiece(TrackPiece):
+    """A section found in a photo, with its centre as fractions of the image."""
+
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+    sure: bool = True  # False: the model inferred or guessed it
+
+
 class TrackLayout(BaseModel):
     """A drawn (or photo-derived) map of a track layout.
 
@@ -577,6 +614,9 @@ class TrackLayout(BaseModel):
     sensors: list[LayoutSensor] = Field(default_factory=list, max_length=2)
     pit_s: float | None = Field(default=None, ge=0, lt=1)  # where to show cars in the pit
     source: Literal["drawn", "photo"] = "drawn"
+    # The track sections `points` was built from, in driving order; empty = drawn by hand.
+    pieces: list[TrackPiece] = Field(default_factory=list, max_length=200)
+    pieces_heading: float = Field(default=0, ge=-360, le=360)  # degrees, of the first piece
     updated_at: datetime = Field(default_factory=utcnow)
 
 
@@ -585,6 +625,7 @@ class LayoutDraft(BaseModel):
 
     layout: TrackLayout
     notes: str = ""  # model's remarks (e.g. "start line guessed"), in the UI language
+    pieces: list[DetectedPiece] = Field(default_factory=list)  # empty = none identified
 
 
 # --------------------------------------------------------------------------- controllers
