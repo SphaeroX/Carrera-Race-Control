@@ -1,6 +1,6 @@
 [project]
 name = "carrera-rms"
-version = "0.2.7"
+version = "0.3.0"
 description = "Local race control for Carrera Digital 124/132 over BLE, with live dashboard and AI commentator"
 requires-python = ">=3.11"
 license = "MIT"
