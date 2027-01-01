@@ -43,10 +43,7 @@ declare global {
       ELEVENLABS_VOICE_ID: string
       ELEVENLABS_MODEL_ID: string
       ANTHROPIC_MODEL: string
-      ANTHROPIC_VISION_MODEL: string
       OPENAI_MODEL: string
-      OPENAI_VISION_MODEL: string
-      OPENAI_VISION_REASONING: string
       TRACK_MODE: string
       TRACK_ADDRESS: string
       SIM_CARS: string

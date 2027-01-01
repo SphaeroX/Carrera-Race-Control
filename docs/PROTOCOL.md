@@ -96,11 +96,9 @@ RaceDetail = Omit<RaceSummary, "laps"> & {   // `laps` is the lap list here, not
 | `record_not_found` | 404 | `DELETE /api/records/{layout}` for a layout without a record |
 | `audio_not_found` | 404 | no audio for that commentary line |
 | `layout_not_found` | 404 | unknown layout name (`GET` / `DELETE /api/layouts/{name}`) |
-| `llm_unavailable` | 503 | `POST /api/layouts/from-photo` / `POST /api/event/transcribe`: no key for the selected provider, the key / vision model was rejected (HTTP 401, 403, 404), or the provider is unreachable, slow (240 s timeout), throttling (429) or failing (5xx): not the photo's fault, try again later |
-| `photo_unrecognised` | 422 | `from-photo`: no closed track found, unusable or too coarse reply, or the API rejected the request (other 4xx) |
-| `photo_busy` | 429 | `from-photo`: another photo conversion is already running (one at a time); retry shortly |
-| `image_too_large` | 413 | `from-photo`: image larger than 8 MB (decoded); driver photo larger than 2 MB; logo larger than 512 KB |
-| `invalid_image` | 422 | `from-photo` / driver photo / logo: not base64, or not JPEG / PNG / WebP (magic bytes checked); for logos also a rejected SVG |
+| `llm_unavailable` | 503 | `POST /api/event/transcribe`: no key for the selected provider, the key was rejected (HTTP 401, 403, 404), or the provider is unreachable, slow (20 s timeout), throttling (429) or failing (5xx): try again later |
+| `image_too_large` | 413 | driver photo larger than 2 MB; logo larger than 512 KB |
+| `invalid_image` | 422 | driver photo / logo: not base64, or not JPEG / PNG / WebP (magic bytes checked); for logos also a rejected SVG |
 | `transcription_failed` | 422 | `POST /api/event/transcribe`: the provider rejected the audio (other 4xx) or returned no text |
 | `import_invalid` | 422 | `POST /api/import`: the bundle is not valid (wrong format, invalid section content); `detail` lists the problems |
 | `import_unsupported` | 422 | `POST /api/import`: the bundle `version` is newer than this app supports |
@@ -129,7 +127,7 @@ frontend translates them with its own dictionaries (`frontend/src/i18n/`).
 `Settings.ui_language` selects the UI language; `Settings.commentary.language`
 selects the commentator's language independently.
 `Settings.commentary.llm_provider` (`"anthropic"` default, or `"openai"`) selects which LLM
-writes the commentary lines and reads track photos; a fresh settings database picks the
+writes the commentary lines; a fresh settings database picks the
 provider whose key exists, preferring Anthropic. REST `detail` messages are
 English and meant for logs; the UI shows a translated message keyed on HTTP
 status / known codes, falling back to `detail`. Commentary text is produced
@@ -205,9 +203,8 @@ the map everything else uses. Dimensions, laying and closing the lap are in
 `frontend/src/lib/trackPieces.ts`: straights 345, 115 and 86.25 mm, track width 198 mm, curve
 radius *n* has an inner radius of *n* track widths. Lane change curves count as radius 1/60°.
 
-A photo draft carries `pieces` with their centres in the photo (`x`, `y` as image fractions)
-and `sure`. The editor corrects misread, missed or doubled sections until the lap closes
-(`closeLap`), marks what it changed, and shows the same numbers in the photo and on the track.
+After a photo the editor shows the same numbers in the photo and on the track, so that both can
+be compared and corrected.
 
 ### Live position estimate
 
@@ -229,18 +226,11 @@ crossing (`total_time_ms`) and the next declared sensor, or a full lap.
 | GET | `/api/layouts/{name}` | – | `TrackLayout` (404 `layout_not_found`) |
 | PUT | `/api/layouts/{name}` | `TrackLayout` (name must match) | `TrackLayout` (422 `settings_invalid` on bad geometry) |
 | DELETE | `/api/layouts/{name}` | – | `{"layouts": TrackLayout[]}` (404 `layout_not_found`) |
-| POST | `/api/layouts/from-photo` | `{"image_base64": str, "media_type": "image/jpeg"\|"image/png"\|"image/webp", "name": str, "language": "en"\|"it"\|"de"}` | `LayoutDraft` (not saved) |
 
-`from-photo` sends the image to the selected AI provider (`Settings.commentary.llm_provider`;
-Anthropic with `ANTHROPIC_VISION_MODEL`, or OpenAI with `OPENAI_VISION_MODEL` when its key is
-configured; if OpenAI is selected without its key, Anthropic is used when its key exists and
-the draft `notes` say so, otherwise `llm_unavailable` names OpenAI),
-which returns the centre line and the track sections in driving order. Providers may retain API inputs for a limited
-period for abuse monitoring (OpenAI about 30 days, unless zero data retention applies); the UI
-notice says so. Errors: `llm_unavailable` (no key or
-disabled), `image_too_large` (> 8 MB decoded), `invalid_image`, `photo_unrecognised`
-(no closed track found). The UI warns that the photo is sent to the AI provider and always
-opens the draft in the editor for correction before saving.
+There is no endpoint for track photos: the browser finds the track itself
+(`frontend/src/lib/photoTrack.ts`) and the photo never leaves it. The user taps the start
+section; the track is followed by its two edges, levelled by its constant width (198 mm) and
+rebuilt from real sections, then opened in the editor for correction before saving.
 
 ## Event mode
 

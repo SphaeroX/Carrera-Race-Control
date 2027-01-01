@@ -1079,29 +1079,6 @@ def test_writer_follows_the_provider_setting(tmp_path: Path) -> None:
     assert no_key.director._writer.available is False
 
 
-async def test_photo_uses_openai_only_when_chosen_and_keyed(tmp_path: Path) -> None:
-    from tests.test_vision import b64, fake_openai, make_png, reply
-
-    vision = fake_openai(reply())
-    config = make_config(tmp_path, anthropic_api_key="a", openai_api_key="o")
-    ctl = RaceController(
-        config, RaceStore(":memory:"), tts=FakeTTS(available=False), vision_client=vision
-    )
-    settings = ctl.settings.model_copy(deep=True)
-    settings.commentary.llm_provider = "openai"
-    ctl.update_settings(settings)
-    await ctl.layout_from_photo(b64(make_png()), "Oval", "en")
-    assert vision.responses.calls[0]["model"] == config.openai_vision_model
-
-    # Anthropic chosen: the Anthropic path is used (this fake has no Messages API).
-    settings = ctl.settings.model_copy(deep=True)
-    settings.commentary.llm_provider = "anthropic"
-    ctl.update_settings(settings)
-    with pytest.raises(ControllerError):
-        await ctl.layout_from_photo(b64(make_png()), "Oval", "en")
-    assert len(vision.responses.calls) == 1
-
-
 # --------------------------------------------------------------------------- track layouts
 
 
@@ -1259,76 +1236,3 @@ def test_invalid_sim_check_lanes_are_rejected(tmp_path: Path) -> None:
     for bad in ("0.3,0.5,0.7", "1.2", "0"):
         with pytest.raises(ValueError):
             make_config(tmp_path, sim_check_lanes=bad)
-
-
-async def test_second_concurrent_photo_conversion_gets_photo_busy(tmp_path: Path) -> None:
-    from types import SimpleNamespace
-
-    from tests.test_vision import FakeMessages, b64, make_png, pixels, reply
-
-    release = asyncio.Event()
-
-    class Slow(FakeMessages):
-        async def create(self, **kwargs: Any) -> Any:
-            await release.wait()
-            return await super().create(**kwargs)
-
-    client = SimpleNamespace(messages=Slow(reply(points=pixels())))
-    ctl = make_controller(tmp_path, vision_client=client)
-    first = asyncio.create_task(ctl.layout_from_photo(b64(make_png()), "n", "en"))
-    await asyncio.sleep(0.05)
-    with pytest.raises(ControllerError) as info:
-        await ctl.layout_from_photo(b64(make_png()), "n", "en")
-    assert (info.value.status, info.value.code) == (429, "photo_busy")
-    release.set()
-    assert (await first).layout.source == "photo"
-    # The lock is free again afterwards.
-    assert (await ctl.layout_from_photo(b64(make_png()), "n", "en")).layout.name == "n"
-
-
-async def test_photo_openai_without_key_falls_back_to_anthropic_and_says_so(
-    tmp_path: Path,
-) -> None:
-    from tests.test_vision import b64, fake_client, make_png, pixels, reply
-
-    config = make_config(tmp_path, anthropic_api_key="a")
-    ctl = RaceController(
-        config,
-        RaceStore(":memory:"),
-        tts=FakeTTS(available=False),
-        vision_client=fake_client(reply(points=pixels(), notes="hidden bend")),
-    )
-    settings = ctl.settings.model_copy(deep=True)
-    settings.commentary.llm_provider = "openai"
-    ctl.update_settings(settings)
-    draft = await ctl.layout_from_photo(b64(make_png()), "Oval", "it")
-    assert "hidden bend" in draft.notes and "Anthropic" in draft.notes
-    assert "OpenAI" in draft.notes
-
-
-async def test_photo_openai_without_any_key_names_openai(tmp_path: Path) -> None:
-    from tests.test_vision import b64, make_png
-
-    ctl = RaceController(make_config(tmp_path), RaceStore(":memory:"), tts=FakeTTS(available=False))
-    settings = ctl.settings.model_copy(deep=True)
-    settings.commentary.llm_provider = "openai"
-    ctl.update_settings(settings)
-    with pytest.raises(ControllerError) as info:
-        await ctl.layout_from_photo(b64(make_png()), "Oval", "en")
-    assert (info.value.status, info.value.code) == (503, "llm_unavailable")
-    assert "OpenAI" in info.value.detail
-
-
-async def test_photo_openai_reasoning_effort_comes_from_config(tmp_path: Path) -> None:
-    from tests.test_vision import b64, fake_openai, make_png, reply
-
-    vision = fake_openai(reply())
-    config = make_config(tmp_path, openai_api_key="o", openai_vision_reasoning="medium")
-    ctl = RaceController(
-        config, RaceStore(":memory:"), tts=FakeTTS(available=False), vision_client=vision
-    )
-    settings = ctl.settings.model_copy(deep=True)
-    settings.commentary.llm_provider = "openai"
-    ctl.update_settings(settings)
-    await ctl.layout_from_photo(b64(make_png()), "Oval", "en")
-    assert vision.responses.calls[0]["reasoning"] == {"effort": "medium"}

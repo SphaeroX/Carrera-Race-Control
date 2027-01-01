@@ -589,14 +589,6 @@ class TrackPiece(BaseModel):
         return self
 
 
-class DetectedPiece(TrackPiece):
-    """A section found in a photo, with its centre as fractions of the image."""
-
-    x: float = Field(ge=0, le=1)
-    y: float = Field(ge=0, le=1)
-    sure: bool = True  # False: the model inferred or guessed it
-
-
 class TrackLayout(BaseModel):
     """A drawn (or photo-derived) map of a track layout.
 
@@ -618,14 +610,6 @@ class TrackLayout(BaseModel):
     pieces: list[TrackPiece] = Field(default_factory=list, max_length=200)
     pieces_heading: float = Field(default=0, ge=-360, le=360)  # degrees, of the first piece
     updated_at: datetime = Field(default_factory=utcnow)
-
-
-class LayoutDraft(BaseModel):
-    """Result of converting a photo to a map; NOT saved until the user confirms it."""
-
-    layout: TrackLayout
-    notes: str = ""  # model's remarks (e.g. "start line guessed"), in the UI language
-    pieces: list[DetectedPiece] = Field(default_factory=list)  # empty = none identified
 
 
 # --------------------------------------------------------------------------- controllers

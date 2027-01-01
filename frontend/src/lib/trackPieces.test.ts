@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Pt } from './geometry'
-import { buildTrack, closeLap, closure, fixMirrored, photoError, photoHeading, type EditorPiece } from './trackPieces'
+import { buildTrack, closeLap, closure, photoError, photoHeading, type EditorPiece } from './trackPieces'
 import type { PieceKind } from './types'
 
 const p = (kind: PieceKind, turn: 'left' | 'right' | null = null): EditorPiece => ({ kind, turn })
@@ -149,21 +149,6 @@ describe('matching the photo', () => {
   it('is exact for the right track, in perspective too', () => {
     expect(photoError(photographed(elbow()))).toBeLessThan(0.002)
     expect(photoError(elbow())).toBeNull()
-  })
-
-  it('swaps left and right when the photo shows the lap the other way round', () => {
-    const real = photographed(elbow())
-    const swapped = real.map((x) => ({ ...x, turn: x.turn && (x.turn === 'left' ? ('right' as const) : ('left' as const)) }))
-    expect(fixMirrored(swapped)).toEqual(real)
-    expect(fixMirrored(real)).toBe(real)
-  })
-
-  it('does so for a figure of eight too, whose turns add up to nothing', () => {
-    const loop = (turn: 'left' | 'right') => rep(9, p('curve_2_30', turn))
-    const real = photographed([p('crossing'), S, ...loop('right'), S, p('crossing'), S, ...loop('left'), S], 0.005)
-    expect(fixMirrored(real)).toBe(real)
-    const swapped = real.map((x) => ({ ...x, turn: x.turn && (x.turn === 'left' ? ('right' as const) : ('left' as const)) }))
-    expect(fixMirrored(swapped)).toEqual(real)
   })
 
   it('turns the track the way it lies in the photo', () => {

@@ -11,7 +11,6 @@ import type {
   GarageCar,
   ImportReport,
   Language,
-  LayoutDraft,
   Logo,
   PairingState,
   RaceConfig,
@@ -153,12 +152,6 @@ export const api = {
     request<ExportBundle>('POST', '/api/export', { sections }),
   importBundle: (bundle: ExportBundle, mode: 'merge' | 'replace', dry_run: boolean) =>
     request<ImportReport>('POST', '/api/import', { bundle, mode, dry_run }),
-  layoutFromPhoto: (body: {
-    image_base64: string
-    media_type: 'image/jpeg' | 'image/png' | 'image/webp'
-    name: string
-    language: Language
-  }) => request<LayoutDraft>('POST', '/api/layouts/from-photo', body),
   // ---- controller settings, pairing, garage (docs/PROTOCOL.md "Roadmap wave 2")
   controllers: () => request<{ controllers: ControllerStatus[] }>('GET', '/api/controllers'),
   applyControllers: () => request<{ controllers: ControllerStatus[] }>('POST', '/api/controllers/apply'),

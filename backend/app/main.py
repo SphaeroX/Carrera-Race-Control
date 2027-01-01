@@ -86,7 +86,7 @@ def create_app(
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         return JSONResponse(
             {
-                # Never echo the offending input back (it can be a ~10 MB photo).
+                # Never echo the offending input back (it can be a photo of several MB).
                 "detail": jsonable_encoder(
                     [{k: v for k, v in e.items() if k != "input"} for e in exc.errors()]
                 ),

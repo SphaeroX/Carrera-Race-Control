@@ -37,15 +37,9 @@ class AppConfig(BaseSettings):
     elevenlabs_model_id: str | None = None  # None -> the TTS client's default (Flash v2.5)
     anthropic_api_key: SecretStr | None = None
     anthropic_model: str = "claude-haiku-5-5"
-    # Vision model that turns a photo of the track into a map (POST /api/layouts/from-photo).
-    anthropic_vision_model: str = "claude-opus-5-5"
     openai_api_key: SecretStr | None = None
-    # Defaults are model ids listed by the installed openai SDK (ChatModel): a small, low
-    # latency one for commentary and the full model for reading a photo. Overridable.
+    # A model id listed by the installed openai SDK (ChatModel): small and low latency.
     openai_model: str = "gpt-5.4-mini"
-    openai_vision_model: str = "gpt-5.4"
-    # Reasoning effort of the photo-to-map call (the commentary call always uses "none").
-    openai_vision_reasoning: Literal["none", "minimal", "low", "medium", "high"] = "medium"
 
     track_mode: TrackMode = "simulator"
     track_address: str | None = None

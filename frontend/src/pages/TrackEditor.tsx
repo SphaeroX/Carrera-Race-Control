@@ -9,8 +9,9 @@ import { api, ApiError } from '../lib/api'
 import { guarded } from '../lib/errors'
 import type { Pt } from '../lib/geometry'
 import type { PreparedPhoto } from '../lib/photo'
+import type { PhotoTrack } from '../lib/photoTrack'
 import { saveSettings } from '../lib/settingsSave'
-import { closeLap, fixMirrored, fromDetected, photoHeading, type EditorPiece } from '../lib/trackPieces'
+import { photoHeading, type EditorPiece } from '../lib/trackPieces'
 import { useStore } from '../lib/store'
 import { useUnsavedGuard } from '../lib/useUnsavedGuard'
 import {
@@ -18,6 +19,7 @@ import {
   checkpoint,
   commit,
   docFromLayout,
+  docFromPath,
   docFromStroke,
   emptyDoc,
   insertAfter,
@@ -35,6 +37,7 @@ import {
   reverseDoc,
   setAspect,
   setPit,
+  toDisplay,
   toLayout,
   undo,
   validateDoc,
@@ -42,7 +45,7 @@ import {
   type EditorDoc,
   type History,
 } from '../lib/trackEditor'
-import type { LayoutDraft, TrackLayout } from '../lib/types'
+import type { TrackLayout } from '../lib/types'
 
 const ASPECTS: { label: string; value: number }[] = [
   { label: '4:3', value: 4 / 3 },
@@ -66,7 +69,6 @@ export function TrackEditor({ layout }: { layout: string | null }) {
 
 function LayoutEditor({ name }: { name: string }) {
   const t = useT()
-  const language = useStore((s) => s.language)
   const current = useStore((s) => s.settings?.track.layout ?? null)
   const [hist, setHist] = useState<History | null>(null)
   const [saved, setSaved] = useState<EditorDoc | null>(null)
@@ -74,7 +76,6 @@ function LayoutEditor({ name }: { name: string }) {
   const [method, setMethod] = useState<'draw' | 'edit' | 'pieces' | 'photo'>('draw')
   const [selected, setSelected] = useState<number | null>(null)
   const [bg, setBg] = useState<{ url: string; aspect: number } | null>(null)
-  const [notes, setNotes] = useState<string | null>(null)
   const [status, setStatus] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
   const [saving, setSaving] = useState(false)
   const [isSaved, setIsSaved] = useState(false)
@@ -145,6 +146,7 @@ function LayoutEditor({ name }: { name: string }) {
 
   const canvasMode: CanvasMode = method === 'draw' ? 'draw' : 'edit'
   const hasPath = doc.path.length > 2
+  const marked = doc.pieces.some((p) => p.at) // its numbers are in the photo
   const laid = isLaid(doc)
   const choose = (m: typeof method) => {
     setMethod(m)
@@ -163,18 +165,15 @@ function LayoutEditor({ name }: { name: string }) {
     setMethod('edit')
   }
 
-  const onDraft = (draft: LayoutDraft, photo: PreparedPhoto) => {
-    const traced: EditorDoc = { ...docFromLayout(draft.layout), inPhoto: true }
-    const found = fixMirrored(fromDetected(draft.pieces ?? [], draft.layout.aspect))
-    // Build the real track from its sections; without a closed lap the traced line stays.
-    const pieces = closeLap(found) ?? found
-    const next = withPieces(traced, pieces, photoHeading(pieces))
-    edit(() => next)
-    setBg({ url: photo.dataUrl, aspect: draft.layout.aspect })
-    setNotes(draft.notes)
+  const onFound = (track: PhotoTrack, photo: PreparedPhoto) => {
+    const aspect = photo.width / photo.height
+    const traced: EditorDoc = { ...docFromPath(toDisplay(track.path, aspect), aspect), inPhoto: true }
+    // Without a lap of real sections the traced line stays, to be corrected by hand.
+    edit(() => withPieces(traced, track.pieces, photoHeading(track.pieces)))
+    setBg({ url: photo.dataUrl, aspect })
     setSource('photo')
     setSelected(null)
-    setMethod(pieces.length > 2 ? 'pieces' : 'edit')
+    setMethod(track.pieces.length > 0 ? 'pieces' : 'edit')
   }
 
   const save = async () => {
@@ -201,7 +200,6 @@ function LayoutEditor({ name }: { name: string }) {
     setSaved(next)
     if (fit) {
       setBg(null)
-      setNotes(null)
     }
     setIsSaved(true)
     setStatus({ kind: 'ok', text: t('editor.saved') })
@@ -316,20 +314,15 @@ function LayoutEditor({ name }: { name: string }) {
         </div>
 
         <aside className="flex flex-col gap-4">
-          {method === 'photo' && <PhotoImport name={name} language={language} onDraft={onDraft} />}
+          {method === 'photo' && <PhotoImport doc={doc} onFound={onFound} />}
 
           {method === 'pieces' && (
             <PieceEditor pieces={doc.pieces} heading={doc.heading} selected={selected} onSelect={setSelected} onChange={setPieces} />
           )}
 
-          {notes && (
-            <p data-testid="photo-notes" className="rounded-md border border-line bg-panel p-3 text-sm">
-              {t('editor.photo_notes', { notes })}
-            </p>
-          )}
-          {bg && (
+          {bg && (marked || doc.inPhoto) && (
             <div className="flex flex-col gap-2 rounded-md border border-line bg-panel p-3 text-sm">
-              <p>{t(doc.pieces.length > 0 ? 'pieces.photo_loaded' : 'editor.photo_loaded')}</p>
+              {(marked || hasPath) && <p>{t(marked ? 'pieces.photo_loaded' : 'editor.photo_loaded')}</p>}
               {doc.inPhoto && <p className="text-dim">{t('editor.photo_bg_note')}</p>}
               <button type="button" className={btn} onClick={() => setBg(null)}>
                 {t('editor.photo_bg_remove')}

@@ -10,12 +10,12 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Query, Request, WebSocket
 from fastapi.responses import Response, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from app.api.security import origin_allowed
 from app.config import TrackMode
 from app.race.export import race_to_csv, race_to_json
-from app.race.models import LayoutDraft, RaceConfig, RaceState, Settings, TrackLayout
+from app.race.models import RaceConfig, RaceState, Settings, TrackLayout
 from app.service import ConnectionInfo, ControllerError, RaceController, Snapshot
 
 router = APIRouter()
@@ -28,13 +28,6 @@ class ConnectRequest(BaseModel):
 
 class MuteRequest(BaseModel):
     muted: bool
-
-
-class PhotoRequest(BaseModel):
-    image_base64: str
-    media_type: Literal["image/jpeg", "image/png", "image/webp"]
-    name: Annotated[str, Field(min_length=1, max_length=40)]
-    language: Literal["en", "it", "de"] = "en"
 
 
 class Keys(BaseModel):
@@ -225,11 +218,6 @@ def layout_errors(layout: TrackLayout) -> list[str]:
 @router.get("/api/layouts")
 async def list_layouts(request: Request) -> dict[str, Any]:
     return {"layouts": controller(request).list_layouts()}
-
-
-@router.post("/api/layouts/from-photo", response_model=LayoutDraft)
-async def layout_from_photo(request: Request, body: PhotoRequest) -> LayoutDraft:
-    return await controller(request).layout_from_photo(body.image_base64, body.name, body.language)
 
 
 @router.get("/api/layouts/{name}", response_model=TrackLayout)

@@ -23,7 +23,6 @@ from app.service import RaceController, TrackFactory
 from app.track.base import TrackConnectionError
 from tests.test_commentary_fakes import FakeTTS
 from tests.test_service import FakeTrack, make_config
-from tests.test_vision import fake_client, make_png, pixels, reply
 
 SECRET_EL = "el-secret-value-123"
 SECRET_ANT = "ant-secret-value-456"
@@ -33,7 +32,6 @@ PNG_MAGIC = bytes.fromhex("89504e470d0a1a0a")
 def factory(
     tts: FakeTTS | None = None,
     track_factory: TrackFactory | None = None,
-    vision_client: Any | None = None,
 ) -> Callable[[AppConfig, RaceStore], RaceController]:
     def build(config: AppConfig, store: RaceStore) -> RaceController:
         return RaceController(
@@ -42,7 +40,6 @@ def factory(
             tts=tts or FakeTTS(available=False),
             writer=TemplateWriter(),
             track_factory=track_factory,
-            vision_client=vision_client,
             second_press_s=0.05,
         )
 
@@ -59,11 +56,10 @@ def make_client(tmp_path: Path) -> Iterator[Callable[..., TestClient]]:
         track_factory: TrackFactory | None = None,
         autoconnect: bool = False,
         frontend_dist: Path | None = None,
-        vision_client: Any | None = None,
     ) -> TestClient:
         app = create_app(
             config or make_config(tmp_path),
-            controller_factory=factory(tts, track_factory, vision_client),
+            controller_factory=factory(tts, track_factory),
             autoconnect=autoconnect,
             frontend_dist=frontend_dist,
         )
@@ -695,54 +691,14 @@ def test_layout_put_schema_errors_are_invalid_request(make_client) -> None:
     assert (response.status_code, response.json()["code"]) == (422, "invalid_request")
 
 
-def photo_request(data: bytes | None = None, **overrides: Any) -> dict[str, Any]:
-    body = {
-        "image_base64": base64.b64encode(data or make_png()).decode(),
-        "media_type": "image/png",
-        "name": "Oval",
-        "language": "en",
-    }
-    body.update(overrides)
-    return body
+def photo_request(data: bytes) -> dict[str, Any]:
+    return {"image_base64": base64.b64encode(data).decode(), "media_type": "image/png"}
 
 
-def test_from_photo_returns_an_unsaved_draft(make_client) -> None:
-    client = make_client(
-        vision_client=fake_client(reply(points=pixels(), notes="direction guessed"))
-    )
-    response = client.post("/api/layouts/from-photo", json=photo_request())
-    assert response.status_code == 200
-    draft = response.json()
-    assert draft["notes"] == "direction guessed"
-    assert draft["layout"]["source"] == "photo"
-    assert draft["layout"]["aspect"] == pytest.approx(1.5)
-    assert len(draft["layout"]["points"]) == 200
-    assert client.get("/api/layouts").json() == {"layouts": []}  # not persisted
-
-
-def test_from_photo_without_key_is_503(make_client) -> None:
-    response = make_client().post("/api/layouts/from-photo", json=photo_request())
-    assert (response.status_code, response.json()["code"]) == (503, "llm_unavailable")
-
-
-@pytest.mark.parametrize(
-    ("data", "status", "code"),
-    [
-        (b"GIF89a....", 422, "invalid_image"),
-        (PNG_MAGIC + bytes(8 * 1024 * 1024 + 1), 413, "image_too_large"),
-    ],
-    ids=["invalid", "too_large"],
-)
-def test_from_photo_image_errors(make_client, data: bytes, status: int, code: str) -> None:
-    client = make_client(vision_client=fake_client(reply()))
-    response = client.post("/api/layouts/from-photo", json=photo_request(data))
-    assert (response.status_code, response.json()["code"]) == (status, code)
-
-
-def test_from_photo_model_says_not_found(make_client) -> None:
-    client = make_client(vision_client=fake_client(reply(found=False, notes="no track")))
-    response = client.post("/api/layouts/from-photo", json=photo_request())
-    assert (response.status_code, response.json()["code"]) == (422, "photo_unrecognised")
+def test_track_photos_are_not_accepted(make_client) -> None:
+    # They are analysed in the browser and never leave it.
+    response = make_client().post("/api/layouts/from-photo", json=photo_request(PNG_MAGIC))
+    assert response.status_code in (404, 405)
 
 
 # --------------------------------------------------------------------------- body size cap
@@ -752,7 +708,7 @@ def test_oversized_content_length_is_413(make_client) -> None:
     client = make_client()
     big = client.put("/api/settings", content=bytes(1024 * 1024 + 1))
     assert big.status_code == 413
-    photo = client.post("/api/layouts/from-photo", content=bytes(12 * 1024 * 1024 + 1))
+    photo = client.put("/api/drivers/x/photo", content=bytes(3 * 1024 * 1024 + 1))
     assert (photo.status_code, photo.json()["code"]) == (413, "image_too_large")
 
 
@@ -772,7 +728,7 @@ def test_chunked_oversize_is_413(make_client) -> None:
 def test_photo_between_the_limits_is_not_capped(make_client) -> None:
     # 2 MB of body: above the generic cap but fine for the photo endpoint (then invalid).
     body = photo_request(PNG_MAGIC + bytes(1_500_000))
-    response = make_client().post("/api/layouts/from-photo", json=body)
+    response = make_client().put("/api/drivers/x/photo", json=body)
     assert response.status_code != 413
 
 
@@ -783,11 +739,9 @@ def test_normal_put_settings_still_passes(make_client) -> None:
 
 
 def test_validation_errors_do_not_echo_the_input(make_client) -> None:
-    body = photo_request()
-    del body["name"]
-    response = make_client(vision_client=fake_client(reply())).post(
-        "/api/layouts/from-photo", json=body
-    )
+    body = photo_request(PNG_MAGIC + bytes(3000))
+    del body["media_type"]
+    response = make_client().put("/api/drivers/x/photo", json=body)
     assert (response.status_code, response.json()["code"]) == (422, "invalid_request")
     assert body["image_base64"] not in response.text
     assert len(response.text) < 1000

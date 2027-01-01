@@ -1,5 +1,5 @@
-// Client-side photo preparation for "track from photo": downscale and re-encode to JPEG in
-// the browser (this also strips EXIF/GPS metadata) before anything is sent to the backend.
+// Client-side photo preparation: downscale and re-encode to JPEG in the browser (this also
+// strips EXIF/GPS metadata) before anything is sent to the backend.
 
 export const MAX_SIDE = 1600
 export const MAX_BYTES = 8 * 1024 * 1024
@@ -9,19 +9,6 @@ const QUALITIES = [0.85, 0.7, 0.5]
 export function fitSize(w: number, h: number, max = MAX_SIDE): { width: number; height: number } {
   const k = Math.min(1, max / Math.max(w, h))
   return { width: Math.max(1, Math.round(w * k)), height: Math.max(1, Math.round(h * k)) }
-}
-
-/**
- * Size for the photo of a track: as large as the vision model looks at it (2576 px and 4784
- * tiles of 28 px), so the joints between the track sections stay visible.
- */
-export function fitTrackPhoto(w: number, h: number): { width: number; height: number } {
-  let max = Math.min(2576, Math.max(w, h))
-  for (;;) {
-    const size = fitSize(w, h, max)
-    if (Math.ceil(size.width / 28) * Math.ceil(size.height / 28) <= 4784) return size
-    max -= 4
-  }
 }
 
 /** Decoded size of a base64 payload in bytes. */
@@ -34,7 +21,7 @@ export function base64Bytes(b64: string): number {
 export const AVATAR_OPTS = { maxSide: 512, maxBytes: 2 * 1024 * 1024 }
 
 export class PhotoError extends Error {
-  code: 'invalid_image' | 'image_too_large'
+  code: 'invalid_image' | 'image_too_large' | 'photo_unrecognised' | 'photo_timeout' | 'photo_failed'
   constructor(code: PhotoError['code']) {
     super(code)
     this.name = 'PhotoError'
@@ -68,13 +55,13 @@ function loadImage(file: Blob): Promise<HTMLImageElement> {
 /** Downscale to <= 1600 px (longest side) and re-encode as JPEG under 8 MB (defaults). */
 export async function prepareImage(
   file: Blob,
-  opts: { maxSide?: number; maxBytes?: number; fit?: typeof fitTrackPhoto } = {},
+  opts: { maxSide?: number; maxBytes?: number } = {},
 ): Promise<PreparedPhoto> {
   const maxSide = opts.maxSide ?? MAX_SIDE
   const maxBytes = opts.maxBytes ?? MAX_BYTES
   if (!file.type.startsWith('image/')) throw new PhotoError('invalid_image')
   const img = await loadImage(file)
-  const { width, height } = (opts.fit ?? ((w, h) => fitSize(w, h, maxSide)))(img.naturalWidth, img.naturalHeight)
+  const { width, height } = fitSize(img.naturalWidth, img.naturalHeight, maxSide)
   const canvas = document.createElement('canvas')
   canvas.width = width
   canvas.height = height
@@ -87,4 +74,18 @@ export async function prepareImage(
     if (base64Bytes(base64) < maxBytes) return { base64, dataUrl, width, height }
   }
   throw new PhotoError('image_too_large')
+}
+
+/** The pixels of a prepared photo, `maxSide` on the longest side. */
+export async function photoPixels(photo: PreparedPhoto, maxSide: number): Promise<ImageData> {
+  const img = await loadImage(await (await fetch(photo.dataUrl)).blob())
+  const { width, height } = fitSize(photo.width, photo.height, maxSide)
+  const canvas = document.createElement('canvas')
+  canvas.width = width
+  canvas.height = height
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  if (!ctx) throw new PhotoError('invalid_image')
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(img, 0, 0, width, height)
+  return ctx.getImageData(0, 0, width, height)
 }

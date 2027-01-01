@@ -3,7 +3,7 @@
 // Units: mm and degrees; x right, y down, so a right turn is a positive angle.
 
 import type { Pt } from './geometry'
-import type { DetectedPiece, PieceKind, TrackPiece } from './types'
+import type { PieceKind, TrackPiece } from './types'
 
 export const TRACK_WIDTH = 198
 
@@ -42,26 +42,24 @@ export const isCurve = (kind: PieceKind) => SHAPES[kind].radius > 0
 export interface EditorPiece extends TrackPiece {
   /** Centre in the photo: y in 0..1, x scaled by the aspect ratio of the image. */
   at?: Pt
-  /** The model was not sure about it. */
+  /** Not recognised with certainty. */
   unsure?: boolean
   /** Changed or added to close the lap: the user should check it. */
   adjusted?: boolean
 }
 
-export const fromDetected = (list: DetectedPiece[], aspect: number): EditorPiece[] =>
-  list.map(({ kind, turn, x, y, sure }) => ({ kind, turn, at: [x * aspect, y], unsure: sure === false }))
 export const toStored = (list: EditorPiece[]): TrackPiece[] => list.map(({ kind, turn }) => ({ kind, turn }))
 
-const signedAngle = (p: TrackPiece) => (p.turn === 'left' ? -1 : 1) * SHAPES[p.kind].angle
-const rad = (deg: number) => (deg * Math.PI) / 180
+export const signedAngle = (p: TrackPiece) => (p.turn === 'left' ? -1 : 1) * SHAPES[p.kind].angle
+export const rad = (deg: number) => (deg * Math.PI) / 180
 
-interface Pose {
+export interface Pose {
   x: number
   y: number
   heading: number
 }
 /** Pose after driving the fraction `t` of a section. */
-function advance(p: Pose, piece: TrackPiece, t = 1): Pose {
+export function advance(p: Pose, piece: TrackPiece, t = 1): Pose {
   const { mm, radius } = SHAPES[piece.kind]
   const turn = signedAngle(piece) * t
   const chord = radius > 0 ? 2 * radius * Math.sin(rad(Math.abs(turn) / 2)) : mm * t
@@ -85,7 +83,7 @@ const turnError = (heading: number) => Math.abs(heading - 360 * Math.round(headi
  * Sections have some play in their joints: what a real track of n sections can absorb. Enough
  * for a radius 2 figure of eight (64 mm), less than the shortest section.
  */
-const play = (n: number) => Math.min(75, 3 * n)
+export const play = (n: number) => Math.min(75, 3 * n)
 
 export interface Closure {
   gapMm: number
@@ -138,7 +136,7 @@ export function buildTrack(pieces: TrackPiece[], heading = 0): BuiltTrack {
 // ------------------------------------------------------------------ comparison with the photo
 
 /** Solve a small linear system (Gauss with pivoting); null when it is singular. */
-function solve(a: number[][], b: number[]): number[] | null {
+export function solve(a: number[][], b: number[]): number[] | null {
   const n = b.length
   const m = a.map((row, i) => [...row, b[i]])
   for (let c = 0; c < n; c++) {
@@ -187,40 +185,6 @@ export function photoError(pieces: EditorPiece[]): number | null {
     sum += (x - at[0]) ** 2 + (y - at[1]) ** 2
   }
   return Math.min(1, Math.sqrt(sum / pairs.length))
-}
-
-/** Total turning of a closed polygon in degrees; positive = clockwise on screen. */
-function polygonTurn(pts: Pt[]): number {
-  let sum = 0
-  for (let i = 0; i < pts.length; i++) {
-    const [a, b, c] = [pts[i], pts[(i + 1) % pts.length], pts[(i + 2) % pts.length]]
-    const u = [b[0] - a[0], b[1] - a[1]]
-    const v = [c[0] - b[0], c[1] - b[1]]
-    sum += Math.atan2(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1])
-  }
-  return (sum * 180) / Math.PI
-}
-
-/** Whether the built track lies in the photo as it is (towards 1) or as its mirror image (-1). */
-function orientation(pieces: EditorPiece[]): number {
-  const { mids } = buildTrack(pieces)
-  const pairs = pieces.flatMap((p, i) => (p.at ? [[...mids[i], ...p.at]] : []))
-  const mean = [0, 1, 2, 3].map((k) => pairs.reduce((s, q) => s + q[k], 0) / pairs.length)
-  const cov = (a: number, b: number) => pairs.reduce((s, q) => s + (q[a] - mean[a]) * (q[b] - mean[b]), 0)
-  const spread = Math.sqrt((cov(0, 0) * cov(1, 1) - cov(0, 1) ** 2) * (cov(2, 2) * cov(3, 3) - cov(2, 3) ** 2))
-  return spread > 0 ? (cov(0, 2) * cov(1, 3) - cov(0, 3) * cov(1, 2)) / spread : 0
-}
-
-/** Swap left and right everywhere when the places in the photo show the lap the other way round. */
-export function fixMirrored(pieces: EditorPiece[]): EditorPiece[] {
-  const places = pieces.flatMap((p) => (p.at ? [p.at] : []))
-  if (places.length < 6) return pieces
-  const seen = polygonTurn(places)
-  const listed = pieces.reduce((sum, p) => sum + signedAngle(p), 0)
-  const mirrored =
-    Math.abs(seen) >= 270 && Math.abs(listed) >= 180 ? seen * listed < 0 : orientation(pieces) < -0.2 // figure of eight
-  if (!mirrored) return pieces
-  return pieces.map((p) => (p.turn ? { ...p, turn: p.turn === 'left' ? 'right' : 'left' } : p))
 }
 
 /** Heading of the first section (steps of 15°) that turns the track the way the photo shows it. */

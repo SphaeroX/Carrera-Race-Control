@@ -2,8 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { ApiError } from '../lib/api'
 import { useStore } from '../lib/store'
+import type { PhotoTrack } from '../lib/photoTrack'
 import { buildTrack, type EditorPiece } from '../lib/trackPieces'
-import type { LayoutDraft, TrackLayout } from '../lib/types'
+import type { TrackLayout } from '../lib/types'
 import { settingsResponse } from '../test/fixtures'
 import { TrackEditor } from './TrackEditor'
 
@@ -12,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   layouts: vi.fn(),
   saveLayout: vi.fn(),
   deleteLayout: vi.fn(),
-  layoutFromPhoto: vi.fn(),
+  recognise: vi.fn(),
   prepareImage: vi.fn(),
 }))
 
@@ -24,6 +25,8 @@ vi.mock('../lib/photo', async (orig) => {
   const real = await orig<typeof import('../lib/photo')>()
   return { ...real, prepareImage: mocks.prepareImage }
 })
+
+vi.mock('../lib/recognise', () => ({ recognise: mocks.recognise }))
 
 const circle = (n: number, r = 0.4): [number, number][] =>
   Array.from({ length: n }, (_, i) => [
@@ -119,27 +122,30 @@ describe('TrackEditor', () => {
     expect(first()).toBe(start)
   })
 
-  it('photo flow: shows the privacy notice, then loads the draft over the photo', async () => {
-    const draft: LayoutDraft = { layout: layoutOf({ source: 'photo', aspect: 1.78 }), notes: 'Looks like an oval' }
-    mocks.prepareImage.mockResolvedValue({ base64: 'QUJD', dataUrl: 'data:image/jpeg;base64,QUJD', width: 16, height: 9 })
-    mocks.layoutFromPhoto.mockResolvedValue(draft)
+  const PHOTO = { base64: 'QUJD', dataUrl: 'data:image/jpeg;base64,QUJD', width: 16, height: 9 }
+  /** Choose a photo and tap it at 25 % / 50 %. */
+  const choosePhoto = async (track: PhotoTrack | null, photo = PHOTO, labels = ['From a photo']) => {
+    mocks.prepareImage.mockResolvedValue(photo)
+    mocks.recognise.mockResolvedValue(track)
     mocks.saveLayout.mockImplementation(async (l: TrackLayout) => l)
     render(<TrackEditor layout="Photo" />)
     await screen.findByTestId('track-canvas')
-    fireEvent.click(screen.getByRole('button', { name: 'From a photo' }))
-    expect(screen.getByTestId('photo-notice')).toHaveTextContent(/sent to the selected AI provider/)
-    expect(screen.getByTestId('photo-notice')).toHaveTextContent(/re-encoded in your browser/)
-    const file = new File(['x'], 'track.jpg', { type: 'image/jpeg' })
-    fireEvent.change(screen.getByTestId('photo-input'), { target: { files: [file] } })
-    expect(await screen.findByTestId('photo-notes')).toHaveTextContent('Looks like an oval')
-    expect(mocks.layoutFromPhoto).toHaveBeenCalledWith({
-      image_base64: 'QUJD',
-      media_type: 'image/jpeg',
-      name: 'Photo',
-      language: 'en',
-    })
+    fireEvent.click(screen.getByRole('button', { name: labels[0] }))
+    fireEvent.change(screen.getByTestId('photo-input'), { target: { files: [new File(['x'], 't.jpg', { type: 'image/jpeg' })] } })
+    await tapPhoto()
+  }
+  const tapPhoto = async () => {
+    const box = await screen.findByTestId('photo-tap')
+    await waitFor(() => expect(box).toBeEnabled())
+    box.getBoundingClientRect = () => ({ left: 100, top: 100, width: 400, height: 200 }) as DOMRect
+    fireEvent.click(box, { detail: 1, clientX: 200, clientY: 200 })
+  }
+
+  it('photo flow: stays on the device, starts at the tapped place and lies over the photo', async () => {
+    await choosePhoto({ path: circle(80), pieces: [] })
+    await waitFor(() => expect(screen.getByTestId('track-canvas').querySelector('image')).not.toBeNull())
+    expect(mocks.recognise).toHaveBeenCalledWith(PHOTO, [0.25, 0.5], expect.any(AbortSignal))
     expect(screen.getByTestId('track-path')).toBeInTheDocument()
-    expect(screen.getByTestId('track-canvas').querySelector('image')).not.toBeNull()
     // Saving fits the drawing to the frame (bounding box 0..1).
     fireEvent.click(screen.getByRole('button', { name: 'Save layout' }))
     await waitFor(() => expect(mocks.saveLayout).toHaveBeenCalled())
@@ -149,32 +155,33 @@ describe('TrackEditor', () => {
     expect(Math.min(...saved.points.map((p) => p[1]))).toBeCloseTo(0, 5)
   })
 
+  it('says that the photo stays here', async () => {
+    mocks.layout.mockResolvedValue(layoutOf())
+    render(<TrackEditor layout="Home" />)
+    await screen.findByTestId('track-canvas')
+    fireEvent.click(screen.getByRole('button', { name: 'From a photo' }))
+    expect(screen.getByTestId('photo-notice')).toHaveTextContent(/stays on this device/)
+  })
+
   const rails = (kinds: [string, 'left' | 'right' | null][]) => {
     const list = kinds.map(([kind, turn]) => ({ kind, turn }) as EditorPiece)
     const { mids } = buildTrack(list)
     const min = (k: 0 | 1) => Math.min(...mids.map((m) => m[k]))
-    return list.map((p, i) => ({ ...p, x: 0.1 + (mids[i][0] - min(0)) / 4000, y: 0.2 + (mids[i][1] - min(1)) / 4000, sure: true }))
+    return list.map((p, i) => ({ ...p, at: [0.1 + (mids[i][0] - min(0)) / 4000, 0.2 + (mids[i][1] - min(1)) / 4000] as [number, number] }))
   }
   const oval = () =>
     rails([
       ['start', null], ['straight', null], ['straight', null], ['curve_1_60', 'right'], ['curve_1_60', 'right'], ['curve_1_60', 'right'],
       ['straight', null], ['straight', null], ['check_lane', null], ['curve_1_60', 'right'], ['curve_1_60', 'right'], ['curve_1_60', 'right'],
     ])
-  const importPhoto = async (pieces: LayoutDraft['pieces']) => {
-    mocks.prepareImage.mockResolvedValue({ base64: 'QUJD', dataUrl: 'data:image/jpeg;base64,QUJD', width: 10, height: 10 })
-    mocks.layoutFromPhoto.mockResolvedValue({ layout: layoutOf({ source: 'photo', aspect: 1 }), notes: '', pieces })
-    mocks.saveLayout.mockImplementation(async (l: TrackLayout) => l)
-    render(<TrackEditor layout="Photo" />)
-    await screen.findByTestId('track-canvas')
-    fireEvent.click(screen.getByRole('button', { name: 'From a photo' }))
-    fireEvent.change(screen.getByTestId('photo-input'), { target: { files: [new File(['x'], 't.jpg', { type: 'image/jpeg' })] } })
+  const importPhoto = async (pieces: EditorPiece[]) => {
+    await choosePhoto({ path: circle(80), pieces }, { ...PHOTO, width: 10, height: 10 })
     await screen.findByTestId('piece-view')
   }
 
-  it('rebuilds the real track from the pieces in a photo, adding a missed one', async () => {
-    await importPhoto(oval().filter((_, i) => i !== 4))
+  it('rebuilds the real track from the pieces in a photo', async () => {
+    await importPhoto(oval())
     expect(screen.getByTestId('piece-status')).toHaveTextContent('The lap closes: 12 pieces, 3.9 m.')
-    expect(screen.getByText(/Changed or added to make the track fit \(yellow\): 1/)).toBeInTheDocument()
     expect(screen.getByTestId('piece-photo')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Save layout' }))
     await waitFor(() => expect(mocks.saveLayout).toHaveBeenCalled())
@@ -220,18 +227,7 @@ describe('TrackEditor', () => {
   })
 
   it('still fits a photo draft to the frame after hiding the photo', async () => {
-    const draft: LayoutDraft = {
-      layout: layoutOf({ source: 'photo', aspect: 1.78, points: circle(80, 0.2).map(([x, y]) => [x * 0.5 + 0.1, y]) }),
-      notes: '',
-    }
-    mocks.prepareImage.mockResolvedValue({ base64: 'QUJD', dataUrl: 'data:image/jpeg;base64,QUJD', width: 16, height: 9 })
-    mocks.layoutFromPhoto.mockResolvedValue(draft)
-    mocks.saveLayout.mockImplementation(async (l: TrackLayout) => l)
-    render(<TrackEditor layout="Photo" />)
-    await screen.findByTestId('track-canvas')
-    fireEvent.click(screen.getByRole('button', { name: 'From a photo' }))
-    fireEvent.change(screen.getByTestId('photo-input'), { target: { files: [new File(['x'], 't.jpg', { type: 'image/jpeg' })] } })
-    await screen.findByTestId('photo-notes').catch(() => null)
+    await choosePhoto({ path: circle(80, 0.2).map(([x, y]) => [x * 0.5 + 0.1, y]), pieces: [] })
     fireEvent.click(await screen.findByRole('button', { name: 'Hide photo' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save layout' }))
     await waitFor(() => expect(mocks.saveLayout).toHaveBeenCalled())
@@ -240,15 +236,40 @@ describe('TrackEditor', () => {
     expect(Math.min(...saved.points.map((p) => p[0]))).toBeCloseTo(0, 5)
   })
 
-  it('translates photo errors', async () => {
-    mocks.prepareImage.mockResolvedValue({ base64: 'QUJD', dataUrl: 'data:x', width: 1, height: 1 })
-    mocks.layoutFromPhoto.mockRejectedValue(new ApiError(422, 'no track', 'photo_unrecognised'))
+  it('says when no track is found, and lets the user tap again', async () => {
     useStore.setState({ language: 'it' })
-    render(<TrackEditor layout="Photo" />)
-    await screen.findByTestId('track-canvas')
-    fireEvent.click(screen.getByRole('button', { name: 'Da una foto' }))
-    fireEvent.change(screen.getByTestId('photo-input'), { target: { files: [new File(['x'], 'a.jpg', { type: 'image/jpeg' })] } })
-    expect(await screen.findByRole('alert')).toHaveTextContent('Nessuna pista riconosciuta')
+    await choosePhoto(null, PHOTO, ['Da una foto'])
+    expect(await screen.findByRole('alert')).toHaveTextContent('non si riesce a seguire una pista chiusa')
+    mocks.recognise.mockResolvedValue({ path: circle(80), pieces: [] })
+    await tapPhoto()
+    await waitFor(() => expect(screen.getByTestId('track-canvas').querySelector('image')).not.toBeNull())
+    expect(mocks.recognise).toHaveBeenCalledTimes(2)
+  })
+
+  it('drops the analysis when the user goes on by hand', async () => {
+    let finish: (track: PhotoTrack) => void = () => {}
+    await choosePhoto(null)
+    await screen.findByRole('alert')
+    mocks.recognise.mockImplementation(() => new Promise((resolve) => (finish = resolve)))
+    await tapPhoto()
+    await screen.findByRole('status')
+    const signal = mocks.recognise.mock.calls[1][2] as AbortSignal
+    fireEvent.click(screen.getByRole('button', { name: 'Freehand' }))
+    expect(signal.aborted).toBe(true)
+    finish({ path: circle(80), pieces: [] })
+    await Promise.resolve()
+    expect(screen.queryByTestId('track-path')).toBeNull()
+  })
+
+  it('can place the marker with the keyboard', async () => {
+    await choosePhoto(null)
+    await screen.findByRole('alert')
+    const box = screen.getByTestId('photo-tap')
+    fireEvent.keyDown(box, { key: 'ArrowRight' })
+    fireEvent.click(box, { detail: 0 })
+    await waitFor(() => expect(mocks.recognise).toHaveBeenCalledTimes(2))
+    expect(mocks.recognise.mock.calls[1][1]).toEqual([0.27, 0.5])
+    await screen.findByRole('alert')
   })
 
   it('warns before following a link while dirty', async () => {

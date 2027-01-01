@@ -16,7 +16,7 @@ Desktop builds are attached to every [release](https://github.com/Fabrimat/Carre
 
 - **Live timing**: position, laps, last and best lap (purple for the overall best), gaps, sector times with Check Lanes, fuel bar, pit badge, animated position changes, track records per layout and a ranking of every driver's best lap.
 - **Race control**: free practice, N laps, timed race; start lights, stop, reset, pace car. The "Free" mode records laps without pressing Start; the mode chosen on the dashboard also applies to START on the Control Unit. When the time is up (or the leader is home) everybody finishes the lap they are on; a race stopped early has no invented winner. Fits a 16:9 screen without scrolling.
-- **Track map**: draw the layout in the editor or let AI read the Carrera track pieces from a photo and rebuild the track true to scale; cars move along it live, estimated between sensor crossings.
+- **Track map**: draw the layout in the editor or rebuild it true to scale from Carrera track pieces out of a photo (recognised on your device, no AI service); cars move along it live, estimated between sensor crossings.
 - **TV mode** (`#/tv`): F1-style broadcast graphics for a second screen: timing tower, banners for overtakes, fastest laps, false starts, incidents and session results. The desktop app opens it fullscreen on another monitor.
 - **AI commentator**: lines written live by an LLM (Anthropic or OpenAI) or from templates, spoken with ElevenLabs; a priority director so it never talks over itself; character budgets.
 - **Event mode**: driver roster with photos, "Who's driving?" by tap, voice or crossing the line; programs with practice, qualifying and race; false start rules and penalties; event context for the commentator; JSON export and import.

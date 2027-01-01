@@ -85,7 +85,6 @@ from app.race.models import (
     GarageCar,
     IncidentStarted,
     LapCompleted,
-    LayoutDraft,
     Logo,
     PairingState,
     RaceConfig,
@@ -142,11 +141,6 @@ CONTROLLER_ADDRESSES = range(6)
 CONTROLLER_FIELDS = ("speed", "brake", "fuel")
 SEEDED_COUNTER = "settings:seeded"
 FIRST_RUN_COUNTER = "settings:first_run"  # 1 from a fresh database until the UI saves settings
-FALLBACK_NOTES = {
-    "en": "OpenAI is selected but has no API key: this photo was read by Anthropic.",
-    "it": "OpenAI è selezionato ma senza chiave API: questa foto è stata letta da Anthropic.",
-    "de": "OpenAI ist ausgewählt, hat aber keinen API-Schlüssel: Das Foto hat Anthropic gelesen.",
-}
 
 _ACTIVE = (RacePhase.STARTING, RacePhase.RUNNING, RacePhase.PAUSED)
 
@@ -185,8 +179,6 @@ ErrorCode = Literal[
     "layout_not_found",
     "logo_not_found",
     "llm_unavailable",
-    "photo_unrecognised",
-    "photo_busy",
     "layout_invalid",
     "image_too_large",
     "invalid_image",
@@ -295,7 +287,6 @@ class RaceController:
         track_factory: TrackFactory | None = None,
         tts: TTSClient | None = None,
         writer: LineWriter | None = None,
-        vision_client: Any | None = None,
         transcriber: Transcriber | None = None,
         backoff: Sequence[float] = DEFAULT_BACKOFF,
         start_fallback_s: float = START_FALLBACK_S,
@@ -333,8 +324,6 @@ class RaceController:
 
         self.engine_clock = ScaledClock()
         self.engine = RaceEngine(self.settings.cars, self.settings.race, clock=self.engine_clock)
-        self._vision_client = vision_client
-        self._photo_lock = asyncio.Lock()  # one (costly) photo conversion at a time
         self._layout: TrackLayout | None = None
         self._refresh_layout()
 
@@ -1721,43 +1710,6 @@ class RaceController:
             self._refresh_layout()
             self._mark_dirty()
         return self.store.list_layouts()
-
-    async def layout_from_photo(self, image_base64: str, name: str, language: str) -> LayoutDraft:
-        """Ask the vision model for a draft map. Nothing is saved and nothing is logged."""
-        from app.track.vision import VisionError, layout_from_photo
-
-        # OpenAI selected without its key: fall back to Anthropic when that key exists (and
-        # say so in the draft notes), otherwise fail naming OpenAI.
-        wants_openai = self.settings.commentary.llm_provider == "openai"
-        fell_back = (
-            wants_openai and not self.config.has_openai_key() and self.config.has_anthropic_key()
-        )
-        use_openai = wants_openai and not fell_back
-        provider: Literal["anthropic", "openai"] = "openai" if use_openai else "anthropic"
-        key = self.config.openai_api_key if use_openai else self.config.anthropic_api_key
-        model = (
-            self.config.openai_vision_model if use_openai else self.config.anthropic_vision_model
-        )
-        if self._photo_lock.locked():
-            raise ControllerError(429, "Another photo is being analysed", "photo_busy")
-        async with self._photo_lock:
-            try:
-                draft = await layout_from_photo(
-                    api_key=key.get_secret_value() if key is not None else None,
-                    model=model,
-                    provider=provider,
-                    image_base64=image_base64,
-                    name=name,
-                    language=language,
-                    client=self._vision_client,
-                    reasoning_effort=self.config.openai_vision_reasoning,
-                )
-            except VisionError as exc:
-                raise ControllerError(exc.status, exc.detail, exc.code) from exc
-        if fell_back:
-            note = FALLBACK_NOTES.get(language, FALLBACK_NOTES["en"])
-            draft = draft.model_copy(update={"notes": f"{draft.notes} {note}".strip()})
-        return draft
 
     def _save_settings(self) -> None:
         try:
